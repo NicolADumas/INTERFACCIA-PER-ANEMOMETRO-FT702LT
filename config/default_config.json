@@ -41,6 +41,8 @@
   "gui": {
     "refresh_rate_hz": 15,
     "default_plot_window_s": 60,
+    "default_max_speed_mps": 20.0,
+    "default_autoscale_y": false,
     "lookup_preview_limit": 2000,
     "diagnostics_log_max_lines": 500
   },

@@ -1,4 +1,4 @@
-"""Measurement period control panel with Ts presets, sampling mode, metadata dialog, and live counters."""
+"""Measurement period control panel with responsive 2-row layout (V1.1)."""
 
 from __future__ import annotations
 
@@ -16,12 +16,14 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPlainTextEdit,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
 from gui_python.acquisition.session_manager import SessionSummaryCounters
 from gui_python.core.models import OperatorMetadata, SamplingMode, SessionState
+from gui_python.gui.design_system import DesignTokens
 from gui_python.gui.theme import (
     COLORS,
     SESSION_STATE_LABELS_IT,
@@ -98,31 +100,43 @@ class MeasurementPanel(QGroupBox):
         super().__init__("Controllo Periodo di Misurazione", parent)
         self._operator_metadata = OperatorMetadata()
         self._syncing_ts = False
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._build_ui()
 
     @property
     def operator_metadata(self) -> OperatorMetadata:
         return self._operator_metadata
 
+    def apply_tokens(self, tokens: DesignTokens) -> None:
+        lay = self.layout()
+        if lay is not None:
+            m = max(6, tokens.panel_padding - 2)
+            lay.setContentsMargins(m, max(6, m), m, max(4, m - 2))
+            lay.setSpacing(max(4, tokens.widget_spacing - 2))
+        for btn in (self.start_btn, self.stop_btn, self.reset_btn, self.meta_btn):
+            btn.setMinimumHeight(tokens.button_min_height)
+
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setSpacing(6)
+        root.setContentsMargins(8, 8, 8, 5)
+        root.setSpacing(4)
 
         # Rate warning banner (hidden unless sensor rate < 1/Ts)
         self.rate_warn_label = QLabel("")
         self.rate_warn_label.setObjectName("WarnBanner")
+        self.rate_warn_label.setWordWrap(True)
         self.rate_warn_label.setVisible(False)
         root.addWidget(self.rate_warn_label)
 
-        # Row 1: Ts preset + custom spinbox, Mode, Save raw, Metadata, Start / Stop / Reset
+        # Row 1: Sampling configuration (Ts preset, custom Ts, mode, raw save, metadata)
         row1 = QHBoxLayout()
         row1.setSpacing(8)
 
         row1.addWidget(QLabel("Ts:"))
         self.ts_preset_combo = QComboBox()
+        self.ts_preset_combo.setMinimumWidth(100)
         for label, val in TS_PRESETS:
             self.ts_preset_combo.addItem(label, val)
-        # Default 1 s
         idx_1s = self.ts_preset_combo.findData(1.0)
         if idx_1s >= 0:
             self.ts_preset_combo.setCurrentIndex(idx_1s)
@@ -135,11 +149,13 @@ class MeasurementPanel(QGroupBox):
         self.ts_spin.setDecimals(2)
         self.ts_spin.setValue(1.0)
         self.ts_spin.setSuffix(" s")
+        self.ts_spin.setMinimumWidth(84)
         self.ts_spin.valueChanged.connect(self._on_ts_spin_changed)
         row1.addWidget(self.ts_spin)
 
         row1.addWidget(QLabel("Modalità:"))
         self.mode_combo = QComboBox()
+        self.mode_combo.setMinimumWidth(175)
         self.mode_combo.addItem("SNAPSHOT (ultimo campione)", SamplingMode.SNAPSHOT.value)
         self.mode_combo.addItem("MEDIA INTERVALLO", SamplingMode.INTERVAL_MEAN.value)
         row1.addWidget(self.mode_combo)
@@ -155,60 +171,71 @@ class MeasurementPanel(QGroupBox):
 
         row1.addStretch(1)
 
-        self.start_btn = QPushButton("Inizia misurazione")
-        self.start_btn.setObjectName("SuccessBtn")
-        self.start_btn.clicked.connect(self._on_start_clicked)
-        row1.addWidget(self.start_btn)
-
-        self.stop_btn = QPushButton("Termina misurazione")
-        self.stop_btn.setObjectName("DangerBtn")
-        self.stop_btn.setEnabled(False)
-        self.stop_btn.clicked.connect(self.stop_measurement_requested.emit)
-        row1.addWidget(self.stop_btn)
-
-        self.reset_btn = QPushButton("Reset periodo")
-        self.reset_btn.setObjectName("SecondaryBtn")
-        self.reset_btn.clicked.connect(self.reset_period_requested.emit)
-        row1.addWidget(self.reset_btn)
+        self.session_id_label = QLabel("Sessione: —")
+        self.session_id_label.setStyleSheet(f"color: {COLORS['text_secondary']};")
+        row1.addWidget(self.session_id_label)
 
         root.addLayout(row1)
 
-        # Row 2: Recording state badge + live counters
+        # Row 2: Action buttons + Recording badge + Session ID + Duration
         row2 = QHBoxLayout()
-        row2.setSpacing(14)
+        row2.setSpacing(8)
+
+        self.start_btn = QPushButton("Inizia misurazione")
+        self.start_btn.setObjectName("SuccessBtn")
+        self.start_btn.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+        self.start_btn.clicked.connect(self._on_start_clicked)
+        row2.addWidget(self.start_btn)
+
+        self.stop_btn = QPushButton("Termina misurazione")
+        self.stop_btn.setObjectName("DangerBtn")
+        self.stop_btn.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+        self.stop_btn.setEnabled(False)
+        self.stop_btn.clicked.connect(self.stop_measurement_requested.emit)
+        row2.addWidget(self.stop_btn)
+
+        self.reset_btn = QPushButton("Reset periodo")
+        self.reset_btn.setObjectName("SecondaryBtn")
+        self.reset_btn.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+        self.reset_btn.clicked.connect(self.reset_period_requested.emit)
+        row2.addWidget(self.reset_btn)
+
+        row2.addStretch(1)
 
         self.rec_badge = QLabel("INATTIVA")
         self.rec_badge.setStyleSheet(build_badge_style(COLORS["muted"], "#FFFFFF"))
         row2.addWidget(self.rec_badge)
 
-        self.session_id_label = QLabel("Sessione: —")
-        self.session_id_label.setStyleSheet(f"color: {COLORS['text_secondary']};")
-        row2.addWidget(self.session_id_label)
-
         self.duration_label = QLabel("Durata: 00:00:00")
         self.duration_label.setStyleSheet("font-weight: 700;")
         row2.addWidget(self.duration_label)
 
+        root.addLayout(row2)
+
+        # Row 3: Live measurement counters (cleanly separated so buttons never shrink on 720p/DPI)
+        row3 = QHBoxLayout()
+        row3.setSpacing(14)
+
         self.lut_count_label = QLabel("Righe LUT: 0")
-        row2.addWidget(self.lut_count_label)
+        row3.addWidget(self.lut_count_label)
 
         self.raw_count_label = QLabel("Grezzi: 0")
-        row2.addWidget(self.raw_count_label)
+        row3.addWidget(self.raw_count_label)
 
         self.valid_count_label = QLabel("Validi: 0")
         self.valid_count_label.setStyleSheet(f"color: {COLORS['ok_green']};")
-        row2.addWidget(self.valid_count_label)
+        row3.addWidget(self.valid_count_label)
 
         self.missing_count_label = QLabel("Mancanti LUT: 0")
         self.missing_count_label.setStyleSheet(f"color: {COLORS['warn_amber']};")
-        row2.addWidget(self.missing_count_label)
+        row3.addWidget(self.missing_count_label)
 
         self.invalid_count_label = QLabel("Invalidi: 0")
         self.invalid_count_label.setStyleSheet(f"color: {COLORS['err_red']};")
-        row2.addWidget(self.invalid_count_label)
+        row3.addWidget(self.invalid_count_label)
 
-        row2.addStretch(1)
-        root.addLayout(row2)
+        row3.addStretch(1)
+        root.addLayout(row3)
 
     def _on_preset_changed(self) -> None:
         if self._syncing_ts:

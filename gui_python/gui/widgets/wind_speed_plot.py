@@ -28,6 +28,7 @@ from gui_python.core.preferences import (
     MIN_MANUAL_MAX_SPEED_MPS,
     VALID_PLOT_WINDOWS_S,
 )
+from gui_python.gui.design_system import DesignTokens
 from gui_python.gui.theme import COLORS
 
 
@@ -91,7 +92,7 @@ class WindSpeedPlotWidget(QGroupBox):
         self._out_of_scale_active: bool = False
 
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.setMinimumSize(460, 260)
+        self.setMinimumSize(460, 210)
         self._build_ui()
 
         # Apply initial configuration cleanly
@@ -134,83 +135,77 @@ class WindSpeedPlotWidget(QGroupBox):
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(10, 12, 10, 10)
-        layout.setSpacing(6)
+        layout.setContentsMargins(8, 8, 8, 6)
+        layout.setSpacing(4)
 
-        # Toolbar Row 1: Time window + Direction subplot toggle + Return to LIVE
-        row1 = QHBoxLayout()
-        row1.setSpacing(8)
+        # Compact single-row toolbar so plotting area keeps maximum vertical height at 720p/150% DPI
+        self._toolbar_layout = QHBoxLayout()
+        bar = self._toolbar_layout
+        bar.setSpacing(4)
 
-        lbl_win = QLabel("Finestra temporale:")
-        row1.addWidget(lbl_win)
-
+        bar.addWidget(QLabel("Finestra:"))
         self.window_combo = QComboBox()
-        self.window_combo.setMinimumWidth(82)
+        self.window_combo.setMinimumWidth(60)
         for w in TIME_WINDOWS_S:
             self.window_combo.addItem(f"{w} s", w)
         idx = self.window_combo.findData(self._window_s)
         if idx >= 0:
             self.window_combo.setCurrentIndex(idx)
         self.window_combo.currentIndexChanged.connect(self._on_window_changed)
-        row1.addWidget(self.window_combo)
+        bar.addWidget(self.window_combo)
 
-        self.show_dir_cb = QCheckBox("Mostra grafico direzione")
-        self.show_dir_cb.toggled.connect(self._on_toggle_direction_plot)
-        row1.addWidget(self.show_dir_cb)
-
-        row1.addStretch(1)
-
-        self.live_btn = QPushButton("Torna a Live")
-        self.live_btn.setObjectName("SecondaryBtn")
-        self.live_btn.clicked.connect(self.return_to_live)
-        row1.addWidget(self.live_btn)
-        layout.addLayout(row1)
-
-        # Toolbar Row 2: Configurable Y Speed Scale (presets + custom spinbox + Auto-scale)
-        row2 = QHBoxLayout()
-        row2.setSpacing(8)
-
-        lbl_scale = QLabel("Scala massima [m/s]:")
-        row2.addWidget(lbl_scale)
-
+        bar.addWidget(QLabel("Scala massima [m/s]:"))
         self.scale_preset_combo = QComboBox()
-        self.scale_preset_combo.setMinimumWidth(110)
+        self.scale_preset_combo.setMinimumWidth(76)
         for text, val in SPEED_SCALE_PRESETS_MPS:
             self.scale_preset_combo.addItem(text, val)
         self.scale_preset_combo.currentIndexChanged.connect(self._on_scale_preset_changed)
-        row2.addWidget(self.scale_preset_combo)
+        bar.addWidget(self.scale_preset_combo)
 
         self.scale_spin = QDoubleSpinBox()
         self.scale_spin.setRange(MIN_MANUAL_MAX_SPEED_MPS, MAX_MANUAL_MAX_SPEED_MPS)
         self.scale_spin.setSingleStep(1.0)
         self.scale_spin.setDecimals(1)
         self.scale_spin.setSuffix(" m/s")
-        self.scale_spin.setMinimumWidth(92)
+        self.scale_spin.setMinimumWidth(74)
         self.scale_spin.setValue(self._manual_max_speed_mps)
         self.scale_spin.valueChanged.connect(self._on_scale_spin_changed)
-        row2.addWidget(self.scale_spin)
+        bar.addWidget(self.scale_spin)
 
         self.autoscale_cb = QCheckBox("Scala automatica")
         self.autoscale_cb.setChecked(self._autoscale_y)
         self.autoscale_cb.toggled.connect(self._on_autoscale_toggled)
-        row2.addWidget(self.autoscale_cb)
+        bar.addWidget(self.autoscale_cb)
 
-        row2.addStretch(1)
+        self.show_dir_cb = QCheckBox("Dir.")
+        self.show_dir_cb.setToolTip("Mostra/nascondi grafico temporale della direzione")
+        self.show_dir_cb.toggled.connect(self._on_toggle_direction_plot)
+        bar.addWidget(self.show_dir_cb)
 
-        # Non-invasive out-of-scale indicator (sits cleanly in toolbar, never overlaps canvas)
+        bar.addStretch(1)
+
+        self.live_btn = QPushButton("Torna a Live")
+        self.live_btn.setObjectName("SecondaryBtn")
+        self.live_btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.live_btn.clicked.connect(self.return_to_live)
+        bar.addWidget(self.live_btn)
+        layout.addLayout(bar)
+
+        # Non-invasive out-of-scale banner (only occupies space when active, never overlaps plot)
         self.out_of_scale_label = QLabel("▲ Velocità superiore alla scala impostata")
         self.out_of_scale_label.setObjectName("WarnBanner")
         self.out_of_scale_label.setVisible(False)
-        row2.addWidget(self.out_of_scale_label)
+        layout.addWidget(self.out_of_scale_label)
 
-        layout.addLayout(row2)
+        self._syncing_scale_controls = True
         self._sync_scale_preset_to_value(self._manual_max_speed_mps)
+        self._syncing_scale_controls = False
 
         pg.setConfigOptions(antialias=True)
 
         # Primary Wind Speed Plot
         self.speed_plot = pg.PlotWidget()
-        self.speed_plot.setMinimumHeight(150)
+        self.speed_plot.setMinimumHeight(110)
         self.speed_plot.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.speed_plot.setBackground(COLORS["bg_input"])
         self.speed_plot.setTitle(
@@ -269,6 +264,20 @@ class WindSpeedPlotWidget(QGroupBox):
     # ------------------------------------------------------------------
     # Public configuration API (purely visual; never mutates DAQ data)
     # ------------------------------------------------------------------
+
+    def apply_tokens(self, tokens: DesignTokens) -> None:
+        lay = self.layout()
+        if lay is not None:
+            m = max(6, tokens.panel_padding - 2)
+            lay.setContentsMargins(m, m, m, max(4, m - 2))
+            lay.setSpacing(max(4, tokens.widget_spacing - 2))
+        self._toolbar_layout.setSpacing(tokens.toolbar_spacing)
+        self.live_btn.setMinimumHeight(tokens.button_min_height)
+        self.speed_plot.setMinimumHeight(tokens.plot_min_height)
+        self.dir_plot.setMinimumHeight(tokens.dir_plot_min_height)
+        # Re-apply axis ranges so profile change never introduces negative X/Y
+        if self._live_follow:
+            self._apply_live_x_range(self._last_t_now)
 
     def set_window_seconds(self, window_s: int) -> bool:
         w = int(window_s)

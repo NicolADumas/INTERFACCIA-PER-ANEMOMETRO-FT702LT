@@ -1,8 +1,13 @@
-"""Consistent dark scientific DAQ theme for FT702LT Wind Acquisition System (V1.1)."""
+"""Centralized scientific DAQ theme and cached QSS generator driven by DesignTokens."""
 
 from __future__ import annotations
 
 from gui_python.core.models import ConnectionState, SessionState
+from gui_python.gui.design_system import (
+    DesignTokens,
+    LayoutProfile,
+    get_design_tokens,
+)
 
 
 COLORS = {
@@ -44,27 +49,44 @@ SESSION_STATE_LABELS_IT: dict[SessionState, tuple[str, str]] = {
 }
 
 
-def build_badge_style(bg_hex: str, fg_hex: str = "#0B1220") -> str:
+def build_badge_style(bg_hex: str, fg_hex: str = "#0B1220", font_pt: int = 9) -> str:
     return (
         f"background-color: {bg_hex}; color: {fg_hex}; "
-        "font-weight: 700; padding: 3px 10px; border-radius: 4px; font-size: 11px;"
+        f"font-weight: 700; padding: 2px 9px; border-radius: 4px; font-size: {font_pt}pt;"
     )
 
 
-DARK_DAQ_STYLESHEET = f"""
+_QSS_CACHE: dict[LayoutProfile, str] = {}
+
+
+def build_stylesheet(tokens: DesignTokens) -> str:
+    """Build and cache QSS for a given DesignTokens profile (zero repeated QSS churn)."""
+    cached = _QSS_CACHE.get(tokens.profile)
+    if cached is not None:
+        return cached
+
+    r = tokens.border_radius
+    btn_h = max(20, tokens.button_min_height - 6)
+    inp_h = max(18, tokens.control_min_height - 6)
+    pad_h = max(6, tokens.panel_padding)
+    pad_top = tokens.group_top_padding
+    font_pt = tokens.base_font_pt
+    small_pt = tokens.small_font_pt
+
+    qss = f"""
 QMainWindow, QWidget {{
     background-color: {COLORS['bg_window']};
     color: {COLORS['text_primary']};
     font-family: "Segoe UI", "Inter", sans-serif;
-    font-size: 12px;
+    font-size: {font_pt}pt;
 }}
 
 QGroupBox {{
     background-color: {COLORS['bg_panel']};
     border: 1px solid {COLORS['border']};
-    border-radius: 6px;
-    margin-top: 12px;
-    padding: 16px 8px 8px 8px;
+    border-radius: {r}px;
+    margin-top: 10px;
+    padding: {pad_top}px {pad_h}px {max(6, pad_h - 2)}px {pad_h}px;
     font-weight: 600;
 }}
 
@@ -72,7 +94,7 @@ QGroupBox::title {{
     subcontrol-origin: margin;
     subcontrol-position: top left;
     left: 10px;
-    top: 2px;
+    top: 1px;
     padding: 0 6px;
     color: {COLORS['accent_cyan']};
     background-color: {COLORS['bg_panel']};
@@ -86,20 +108,20 @@ QScrollArea {{
 QFrame#KpiCard {{
     background-color: {COLORS['bg_card']};
     border: 1px solid {COLORS['border']};
-    border-radius: 6px;
-    padding: 5px 10px;
+    border-radius: {r}px;
+    padding: 4px 10px;
 }}
 
 QFrame#CompassPanelFrame {{
     background-color: {COLORS['bg_panel']};
     border: 1px solid {COLORS['border']};
-    border-radius: 6px;
+    border-radius: {r}px;
 }}
 
 QFrame#CompassSubSection {{
     background-color: {COLORS['bg_card']};
     border: 1px solid {COLORS['border']};
-    border-radius: 5px;
+    border-radius: {max(4, r - 1)}px;
 }}
 
 QLabel {{
@@ -129,8 +151,8 @@ QPushButton {{
     color: #FFFFFF;
     border: none;
     border-radius: 4px;
-    padding: 5px 12px;
-    min-height: 26px;
+    padding: 3px 10px;
+    min-height: {btn_h}px;
     font-weight: 600;
 }}
 
@@ -173,13 +195,43 @@ QPushButton#SecondaryBtn:hover {{
     background-color: #475569;
 }}
 
+QPushButton#SettingsGearBtn {{
+    background-color: #334155;
+    color: {COLORS['text_primary']};
+    border: 1px solid {COLORS['border']};
+    border-radius: 4px;
+    padding: 2px;
+    min-height: {btn_h}px;
+}}
+QPushButton#SettingsGearBtn:hover {{
+    background-color: #475569;
+    border-color: {COLORS['accent_cyan']};
+}}
+
+QListWidget {{
+    background-color: {COLORS['bg_panel']};
+    color: {COLORS['text_primary']};
+    border: 1px solid {COLORS['border']};
+    border-radius: {r}px;
+    padding: 4px;
+}}
+QListWidget::item {{
+    padding: 8px 10px;
+    border-radius: 4px;
+}}
+QListWidget::item:selected {{
+    background-color: #1E3A8A;
+    color: #FFFFFF;
+    font-weight: 700;
+}}
+
 QComboBox, QSpinBox, QDoubleSpinBox, QLineEdit, QPlainTextEdit {{
     background-color: {COLORS['bg_input']};
     color: {COLORS['text_primary']};
     border: 1px solid {COLORS['border']};
     border-radius: 4px;
-    padding: 4px 6px;
-    min-height: 24px;
+    padding: 2px 6px;
+    min-height: {inp_h}px;
 }}
 
 QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled, QLineEdit:disabled {{
@@ -206,7 +258,7 @@ QTabWidget::pane {{
 QTabBar::tab {{
     background-color: {COLORS['bg_card']};
     color: {COLORS['text_secondary']};
-    padding: 6px 14px;
+    padding: 5px 12px;
     border: 1px solid {COLORS['border']};
     border-bottom: none;
     border-top-left-radius: 4px;
@@ -232,7 +284,7 @@ QTableView {{
 QHeaderView::section {{
     background-color: {COLORS['bg_panel']};
     color: {COLORS['text_secondary']};
-    padding: 5px;
+    padding: 4px 6px;
     border: 1px solid {COLORS['border']};
     font-weight: 600;
 }}
@@ -241,4 +293,21 @@ QCheckBox {{
     spacing: 6px;
     background-color: transparent;
 }}
+
+QStatusBar {{
+    background-color: {COLORS['bg_card']};
+    color: {COLORS['text_secondary']};
+    border-top: 1px solid {COLORS['border']};
+    font-size: {small_pt}pt;
+}}
+
+QStatusBar::item {{
+    border: none;
+}}
 """
+    _QSS_CACHE[tokens.profile] = qss
+    return qss
+
+
+# Default stylesheet kept for backward compatibility (COMPACT / STANDARD baseline)
+DARK_DAQ_STYLESHEET = build_stylesheet(get_design_tokens(LayoutProfile.COMPACT))

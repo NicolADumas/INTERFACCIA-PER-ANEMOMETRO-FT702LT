@@ -9,6 +9,7 @@ from pathlib import Path
 import sys
 from typing import Optional
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
 from gui_python.core.config import AppConfig
@@ -107,6 +108,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         backup_count=config.storage.log_backup_count,
     )
 
+    QApplication.setHighDpiScaleFactorRoundingPolicy(
+        Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
+    )
     app = QApplication(sys.argv)
     app.setApplicationName("FT702LT Wind DAQ")
     app.setStyleSheet(DARK_DAQ_STYLESHEET)

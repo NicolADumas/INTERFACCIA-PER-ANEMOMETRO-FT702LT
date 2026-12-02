@@ -17,6 +17,7 @@ recordings/*
 !recordings/.gitkeep
 logs/*
 !logs/.gitkeep
+config/gui_preferences.json
 
 # Arduino build artifacts
 firmware/**/build/

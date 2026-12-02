@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from gui_python.core.models import LookupRow, QualityCode
+from gui_python.gui.design_system import DesignTokens
 from gui_python.storage.session_storage import SessionStorage
 
 
@@ -209,15 +210,37 @@ class LookupTableWidget(QWidget):
 
         self.table = QTableView()
         self.table.setModel(self.proxy)
+        self.table.setMinimumHeight(110)
         self.table.setAlternatingRowColors(True)
         self.table.setSortingEnabled(True)
         self.table.setSelectionBehavior(QTableView.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QTableView.EditTrigger.NoEditTriggers)
         self.table.verticalHeader().setVisible(False)
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.table.verticalHeader().setDefaultSectionSize(24)
+        hdr = self.table.horizontalHeader()
+        hdr.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        hdr.setStretchLastSection(True)
+        hdr.setDefaultSectionSize(115)
+        hdr.resizeSection(0, 68)   # Indice
+        hdr.resizeSection(1, 88)   # Tempo [s]
+        hdr.resizeSection(2, 185)  # Timestamp UTC
+        hdr.resizeSection(3, 115)  # Velocità [m/s]
+        hdr.resizeSection(4, 105)  # Direzione [°]
+        hdr.resizeSection(5, 110)  # Stato sensore
+        hdr.resizeSection(6, 125)  # Qualità
         layout.addWidget(self.table, stretch=1)
 
         self._update_paging_controls()
+
+    def apply_tokens(self, tokens: DesignTokens) -> None:
+        lay = self.layout()
+        if lay is not None:
+            m = max(4, tokens.panel_padding - 4)
+            lay.setContentsMargins(m, m, m, m)
+            lay.setSpacing(max(4, tokens.widget_spacing - 2))
+        self.table.verticalHeader().setDefaultSectionSize(tokens.table_row_height)
+        for btn in (self.prev_btn, self.next_btn, self.latest_btn):
+            btn.setMinimumHeight(tokens.button_min_height)
 
     def update_preview(
         self,

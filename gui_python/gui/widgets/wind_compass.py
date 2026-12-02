@@ -25,6 +25,7 @@ from gui_python.core.models import (
     QualityCode,
     WindSample,
 )
+from gui_python.gui.design_system import DesignTokens
 from gui_python.gui.theme import COLORS, build_badge_style
 
 
@@ -57,17 +58,26 @@ class CompassDialCanvas(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.setMinimumSize(150, 150)
+        self._min_diameter = 105
+        self._pref_diameter = 155
+        self.setMinimumSize(self._min_diameter, self._min_diameter)
 
         self._direction_deg: Optional[float] = None
         self._is_active_valid: bool = False
         self._is_calm: bool = False
 
     def sizeHint(self) -> QSize:  # noqa: N802
-        return QSize(220, 220)
+        return QSize(self._pref_diameter, self._pref_diameter)
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802
-        return QSize(150, 150)
+        return QSize(self._min_diameter, self._min_diameter)
+
+    def set_diameter_bounds(self, min_diam: int, pref_diam: int) -> None:
+        self._min_diameter = max(90, int(min_diam))
+        self._pref_diameter = max(self._min_diameter, int(pref_diam))
+        self.setMinimumSize(self._min_diameter, self._min_diameter)
+        self.updateGeometry()
+        self.update()
 
     @property
     def direction_deg(self) -> Optional[float]:
@@ -263,23 +273,23 @@ class WindCompassWidget(QFrame):
         super().__init__(parent)
         self.setObjectName("CompassPanelFrame")
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
-        self.setMinimumSize(260, 320)
+        self.setMinimumSize(250, 235)
         self._build_ui()
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(10, 8, 10, 10)
-        root.setSpacing(6)
+        root.setContentsMargins(8, 6, 8, 6)
+        root.setSpacing(4)
 
         # ---- AREA A: Header (Title + measurement status badge) ----
         self.header_area = QWidget(self)
         header_lay = QHBoxLayout(self.header_area)
-        header_lay.setContentsMargins(2, 0, 2, 2)
-        header_lay.setSpacing(8)
+        header_lay.setContentsMargins(2, 0, 2, 0)
+        header_lay.setSpacing(6)
 
         self.title_label = QLabel("Direzione del vento")
         self.title_label.setStyleSheet(
-            f"color: {COLORS['accent_cyan']}; font-weight: 700; font-size: 13px;"
+            f"color: {COLORS['accent_cyan']}; font-weight: 700; font-size: 12px;"
         )
         header_lay.addWidget(self.title_label)
         header_lay.addStretch(1)
@@ -297,20 +307,20 @@ class WindCompassWidget(QFrame):
         self.readout_area = QFrame(self)
         self.readout_area.setObjectName("CompassSubSection")
         readout_lay = QVBoxLayout(self.readout_area)
-        readout_lay.setContentsMargins(8, 5, 8, 5)
-        readout_lay.setSpacing(2)
+        readout_lay.setContentsMargins(6, 3, 6, 3)
+        readout_lay.setSpacing(1)
 
         self.numeric_dir_label = QLabel("---° — —")
         self.numeric_dir_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.numeric_dir_label.setStyleSheet(
-            f"color: {COLORS['muted']}; font-size: 16px; font-weight: 700;"
+            f"color: {COLORS['muted']}; font-size: 14px; font-weight: 700;"
         )
         readout_lay.addWidget(self.numeric_dir_label)
 
         self.detail_label = QLabel("Provenienza vento • Sorgente disconnessa")
         self.detail_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.detail_label.setWordWrap(True)
-        self.detail_label.setStyleSheet(f"color: {COLORS['text_secondary']}; font-size: 11px;")
+        self.detail_label.setStyleSheet(f"color: {COLORS['text_secondary']}; font-size: 10px;")
         readout_lay.addWidget(self.detail_label)
         root.addWidget(self.readout_area, stretch=0)
 
@@ -318,9 +328,9 @@ class WindCompassWidget(QFrame):
         self.config_area = QFrame(self)
         self.config_area.setObjectName("CompassSubSection")
         form = QFormLayout(self.config_area)
-        form.setContentsMargins(8, 6, 8, 6)
-        form.setHorizontalSpacing(8)
-        form.setVerticalSpacing(6)
+        form.setContentsMargins(6, 4, 6, 4)
+        form.setHorizontalSpacing(6)
+        form.setVerticalSpacing(4)
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
 
@@ -347,6 +357,21 @@ class WindCompassWidget(QFrame):
         form.addRow(self.ref_label, self.ref_combo)
 
         root.addWidget(self.config_area, stretch=0)
+
+    def apply_tokens(self, tokens: DesignTokens) -> None:
+        """Apply responsive DesignTokens while strictly preserving the 4 vertical areas."""
+        lay = self.layout()
+        if lay is not None:
+            m = max(6, tokens.panel_padding - 2)
+            lay.setContentsMargins(m, max(5, m - 2), m, max(5, m - 2))
+            lay.setSpacing(max(4, tokens.widget_spacing - 2))
+        self.dial.set_diameter_bounds(
+            tokens.compass_min_diameter, tokens.compass_preferred_diameter
+        )
+        self.title_label.setStyleSheet(
+            f"color: {COLORS['accent_cyan']}; font-weight: 700; font-size: {tokens.heading_font_pt}pt;"
+        )
+        self.setMinimumWidth(tokens.compass_panel_min_width)
 
     def set_controls_locked(self, locked: bool) -> None:
         """Lock offset and reference controls during an active recording session."""

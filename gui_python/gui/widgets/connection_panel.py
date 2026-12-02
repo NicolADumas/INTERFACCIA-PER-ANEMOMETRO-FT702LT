@@ -1,8 +1,8 @@
-"""Connection control bar for Hardware Serial and Integrated Simulation modes."""
+"""Connection control bar for Hardware Serial and Integrated Simulation modes (V1.1)."""
 
 from __future__ import annotations
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QSize, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QSizePolicy,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -17,38 +18,49 @@ from PySide6.QtWidgets import (
 
 from gui_python.communication.port_manager import PortManager, SerialPortInfo
 from gui_python.core.models import ConnectionState, DataSourceType, DiagnosticsSnapshot
+from gui_python.gui.design_system import DesignTokens
 from gui_python.gui.theme import (
     COLORS,
     CONNECTION_STATE_LABELS_IT,
     build_badge_style,
 )
+from gui_python.gui.widgets.display_settings_dialog import build_gear_icon
 from gui_python.simulation.wind_generator import SCENARIO_LABELS_IT, SimulationScenario
 
 
 class ConnectionPanel(QGroupBox):
-    """Top connection bar managing COM ports, Simulation mode, Connect/Stop, and status."""
+    """Top connection bar managing COM ports, Simulation mode, Connect/Stop, and status.
+
+    Defaults strictly to HARDWARE mode, DISCONNECTED state, without opening any COM port
+    or starting simulation automatically.
+    """
 
     connect_hardware_requested = Signal(str)
     connect_simulation_requested = Signal(str, float, int)  # scenario, rate_hz, seed
     stop_requested = Signal()
+    settings_requested = Signal()
+    exit_fullscreen_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__("Connessione e Sorgente Dati", parent)
         self._ports: list[SerialPortInfo] = []
         self._last_rx_total = 0
         self._rx_blink = False
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._build_ui()
         self.refresh_ports()
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setSpacing(6)
+        root.setContentsMargins(8, 8, 8, 5)
+        root.setSpacing(4)
 
-        # Simulation prominent banner (shown when Simulation source is active)
+        # Simulation prominent banner (shown ONLY when Simulation source is actively running)
         self.sim_banner = QLabel(
             "MODALITÀ SIMULAZIONE ATTIVA — I DATI ACQUISITI SONO SINTETICI (SENZA HARDWARE FT702LT)"
         )
         self.sim_banner.setObjectName("SimBanner")
+        self.sim_banner.setWordWrap(True)
         self.sim_banner.setVisible(False)
         root.addWidget(self.sim_banner)
 
@@ -58,19 +70,20 @@ class ConnectionPanel(QGroupBox):
 
         row1.addWidget(QLabel("Modalità:"))
         self.mode_combo = QComboBox()
+        self.mode_combo.setMinimumWidth(190)
         self.mode_combo.addItem("Hardware (Arduino/RS485)", DataSourceType.HARDWARE.value)
         self.mode_combo.addItem("Simulazione (senza hardware)", DataSourceType.SIMULATION.value)
         self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
         row1.addWidget(self.mode_combo)
 
-        # Hardware widgets container
+        # Hardware widgets container (compact so Connect/Stop never get pushed off-screen)
         self.hw_container = QWidget()
         hw_layout = QHBoxLayout(self.hw_container)
         hw_layout.setContentsMargins(0, 0, 0, 0)
         hw_layout.setSpacing(6)
         hw_layout.addWidget(QLabel("Porta COM:"))
         self.port_combo = QComboBox()
-        self.port_combo.setMinimumWidth(180)
+        self.port_combo.setMinimumWidth(190)
         self.port_combo.currentIndexChanged.connect(self._on_port_selected)
         hw_layout.addWidget(self.port_combo)
 
@@ -78,10 +91,6 @@ class ConnectionPanel(QGroupBox):
         self.refresh_btn.setObjectName("SecondaryBtn")
         self.refresh_btn.clicked.connect(self.refresh_ports)
         hw_layout.addWidget(self.refresh_btn)
-
-        self.port_desc_label = QLabel("Nessuna periferica selezionata")
-        self.port_desc_label.setStyleSheet(f"color: {COLORS['text_secondary']};")
-        hw_layout.addWidget(self.port_desc_label)
         row1.addWidget(self.hw_container)
 
         # Simulation widgets container
@@ -91,9 +100,9 @@ class ConnectionPanel(QGroupBox):
         sim_layout.setSpacing(6)
         sim_layout.addWidget(QLabel("Scenario:"))
         self.scenario_combo = QComboBox()
+        self.scenario_combo.setMinimumWidth(200)
         for sc in SimulationScenario:
             self.scenario_combo.addItem(SCENARIO_LABELS_IT[sc], sc.value)
-        # Default to SINUSOIDAL
         idx_sin = self.scenario_combo.findData(SimulationScenario.SINUSOIDAL.value)
         if idx_sin >= 0:
             self.scenario_combo.setCurrentIndex(idx_sin)
@@ -105,12 +114,14 @@ class ConnectionPanel(QGroupBox):
         self.sim_rate_spin.setSingleStep(0.5)
         self.sim_rate_spin.setValue(5.0)
         self.sim_rate_spin.setDecimals(1)
+        self.sim_rate_spin.setMinimumWidth(68)
         sim_layout.addWidget(self.sim_rate_spin)
 
         sim_layout.addWidget(QLabel("Seed:"))
         self.sim_seed_spin = QSpinBox()
         self.sim_seed_spin.setRange(0, 999999)
         self.sim_seed_spin.setValue(42)
+        self.sim_seed_spin.setMinimumWidth(68)
         sim_layout.addWidget(self.sim_seed_spin)
 
         self.sim_container.setVisible(False)
@@ -129,26 +140,60 @@ class ConnectionPanel(QGroupBox):
         self.stop_btn.clicked.connect(self.stop_requested.emit)
         row1.addWidget(self.stop_btn)
 
+        # Fullscreen accessible exit button (visible strictly while in FULLSCREEN mode)
+        self.fullscreen_exit_btn = QPushButton("Esci Schermo Intero (ESC)")
+        self.fullscreen_exit_btn.setObjectName("SecondaryBtn")
+        self.fullscreen_exit_btn.setSizePolicy(
+            QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
+        )
+        self.fullscreen_exit_btn.setToolTip(
+            "Esci dalla modalità Schermo intero (scorciatoia: tasto ESC)"
+        )
+        self.fullscreen_exit_btn.setVisible(False)
+        self.fullscreen_exit_btn.clicked.connect(self.exit_fullscreen_requested.emit)
+        row1.addWidget(self.fullscreen_exit_btn)
+
+        # Always-accessible top-right Settings gear button (DISPLAY-01)
+        self.settings_btn = QPushButton()
+        self.settings_btn.setObjectName("SettingsGearBtn")
+        self.settings_btn.setIcon(build_gear_icon(18, COLORS["text_primary"]))
+        self.settings_btn.setIconSize(QSize(18, 18))
+        self.settings_btn.setToolTip("Impostazioni visualizzazione e applicazione")
+        self.settings_btn.setAccessibleName("Impostazioni")
+        self.settings_btn.setSizePolicy(
+            QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
+        )
+        self.settings_btn.setFixedWidth(34)
+        self.settings_btn.clicked.connect(self.settings_requested.emit)
+        row1.addWidget(self.settings_btn)
+
         root.addLayout(row1)
 
-        # Row 2: Connection status badge, Sensor comm status, RX indicator, Rate, Errors
+        # Row 2: Connection status badge, device/sensor status, RX indicator, Rate, Errors
         row2 = QHBoxLayout()
-        row2.setSpacing(14)
+        row2.setSpacing(12)
 
-        row2.addWidget(QLabel("Stato connessione:"))
+        row2.addWidget(QLabel("Stato:"))
         self.conn_badge = QLabel("DISCONNESSO")
         self.conn_badge.setStyleSheet(build_badge_style(COLORS["muted"], "#FFFFFF"))
         row2.addWidget(self.conn_badge)
 
-        self.sensor_comm_label = QLabel("Sensore: inattivo")
+        self.sensor_comm_label = QLabel("Sensore: Disconnesso")
         self.sensor_comm_label.setStyleSheet(f"color: {COLORS['text_secondary']};")
-        row2.addWidget(self.sensor_comm_label)
+        self.sensor_comm_label.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
+        )
+        row2.addWidget(self.sensor_comm_label, stretch=1)
+
+        self.port_desc_label = QLabel("")
+        self.port_desc_label.setStyleSheet(f"color: {COLORS['text_secondary']};")
+        row2.addWidget(self.port_desc_label)
 
         self.rx_led = QLabel("● RX")
         self.rx_led.setStyleSheet(f"color: {COLORS['muted']}; font-weight: 700;")
         row2.addWidget(self.rx_led)
 
-        self.rate_label = QLabel("Frequenza reale: 0.00 Hz")
+        self.rate_label = QLabel("Frequenza reale: — Hz")
         self.rate_label.setStyleSheet("font-weight: 600;")
         row2.addWidget(self.rate_label)
 
@@ -156,8 +201,27 @@ class ConnectionPanel(QGroupBox):
         self.errors_label.setStyleSheet(f"color: {COLORS['text_secondary']}; font-weight: 600;")
         row2.addWidget(self.errors_label)
 
-        row2.addStretch(1)
         root.addLayout(row2)
+
+    @property
+    def selected_source_type(self) -> DataSourceType:
+        return DataSourceType(str(self.mode_combo.currentData()))
+
+    def apply_tokens(self, tokens: DesignTokens) -> None:
+        lay = self.layout()
+        if lay is not None:
+            m = max(6, tokens.panel_padding - 2)
+            lay.setContentsMargins(m, max(6, m), m, max(4, m - 2))
+            lay.setSpacing(max(4, tokens.widget_spacing - 2))
+        self.connect_btn.setMinimumHeight(tokens.button_min_height)
+        self.stop_btn.setMinimumHeight(tokens.button_min_height)
+        self.refresh_btn.setMinimumHeight(tokens.button_min_height)
+        self.fullscreen_exit_btn.setMinimumHeight(tokens.button_min_height)
+        self.settings_btn.setMinimumHeight(tokens.button_min_height)
+        self.settings_btn.setFixedWidth(max(34, tokens.button_min_height + 6))
+
+    def set_fullscreen_active(self, active: bool) -> None:
+        self.fullscreen_exit_btn.setVisible(bool(active))
 
     def set_simulation_mode(
         self,
@@ -182,7 +246,7 @@ class ConnectionPanel(QGroupBox):
         self._ports = PortManager.list_available_ports()
         if not self._ports:
             self.port_combo.addItem("Nessuna porta COM rilevata", "")
-            self.port_desc_label.setText("Collegare Arduino Uno R3 o selezionare Simulazione")
+            self.port_desc_label.setText("Nessun Arduino rilevato")
             return
 
         for p in self._ports:
@@ -199,14 +263,18 @@ class ConnectionPanel(QGroupBox):
         dev = self.port_combo.currentData()
         for p in self._ports:
             if p.device == dev:
-                self.port_desc_label.setText(p.description or p.hwid)
+                desc = p.description or p.hwid
+                self.port_desc_label.setText(desc[:48] + ("…" if len(desc) > 48 else ""))
+                self.port_desc_label.setToolTip(desc)
                 return
         self.port_desc_label.setText("")
+        self.port_desc_label.setToolTip("")
 
     def _on_mode_changed(self) -> None:
         is_sim = self.mode_combo.currentData() == DataSourceType.SIMULATION.value
         self.hw_container.setVisible(not is_sim)
         self.sim_container.setVisible(is_sim)
+        self.port_desc_label.setVisible(not is_sim)
         self.connect_btn.setText("Avvia Simulatore" if is_sim else "Connetti FT702LT")
 
     def _on_connect_clicked(self) -> None:
@@ -230,7 +298,11 @@ class ConnectionPanel(QGroupBox):
         label, color = CONNECTION_STATE_LABELS_IT.get(
             conn_state, (conn_state.value, COLORS["muted"])
         )
-        fg = "#FFFFFF" if color in (COLORS["muted"], COLORS["err_red"], COLORS["accent_blue"]) else "#0B1220"
+        fg = (
+            "#FFFFFF"
+            if color in (COLORS["muted"], COLORS["err_red"], COLORS["accent_blue"])
+            else "#0B1220"
+        )
         self.conn_badge.setText(label)
         self.conn_badge.setStyleSheet(build_badge_style(color, fg))
 
@@ -252,7 +324,9 @@ class ConnectionPanel(QGroupBox):
                 if diag.last_valid_age_s is not None
                 else "Sensore: DATO OBSOLETO"
             )
-            self.sensor_comm_label.setStyleSheet(f"color: {COLORS['warn_amber']}; font-weight: 700;")
+            self.sensor_comm_label.setStyleSheet(
+                f"color: {COLORS['warn_amber']}; font-weight: 700;"
+            )
         else:
             self.sensor_comm_label.setText(f"Sensore: {detail}")
             self.sensor_comm_label.setStyleSheet(f"color: {COLORS['text_secondary']};")
@@ -267,7 +341,10 @@ class ConnectionPanel(QGroupBox):
             self._last_rx_total = 0
             self.rx_led.setStyleSheet(f"color: {COLORS['muted']}; font-weight: 700;")
 
-        self.rate_label.setText(f"Frequenza reale: {diag.effective_rate_hz:.2f} Hz")
+        if is_active:
+            self.rate_label.setText(f"Frequenza reale: {diag.effective_rate_hz:.2f} Hz")
+        else:
+            self.rate_label.setText("Frequenza reale: — Hz")
 
         err_total = (
             diag.timeouts

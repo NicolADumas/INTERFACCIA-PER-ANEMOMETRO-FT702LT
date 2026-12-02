@@ -1,20 +1,24 @@
-"""Dedicated diagnostics panel with protocol health counters, queue gauges, and bounded log."""
+"""Dedicated diagnostics panel with scrollable counters, command bar, and live log (V1.1)."""
 
 from __future__ import annotations
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
+    QFrame,
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
+    QSplitter,
     QVBoxLayout,
     QWidget,
 )
 
 from gui_python.core.models import DiagnosticsSnapshot
+from gui_python.gui.design_system import DesignTokens
 from gui_python.gui.theme import COLORS
 
 
@@ -31,12 +35,26 @@ class DiagnosticsPanel(QWidget):
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
         root.setContentsMargins(6, 6, 6, 6)
-        root.setSpacing(8)
+        root.setSpacing(6)
 
-        # Counters grid
+        splitter = QSplitter(Qt.Orientation.Vertical, self)
+        splitter.setChildrenCollapsible(False)
+
+        # Top scrollable area: counters + read-only command bar
+        top_scroll = QScrollArea(self)
+        top_scroll.setWidgetResizable(True)
+        top_scroll.setFrameShape(QFrame.Shape.NoFrame)
+
+        top_widget = QWidget()
+        top_lay = QVBoxLayout(top_widget)
+        top_lay.setContentsMargins(2, 2, 2, 2)
+        top_lay.setSpacing(6)
+
         top_box = QGroupBox("Stato Comunicazione, Protocollo e Storage")
         grid = QGridLayout(top_box)
-        grid.setHorizontalSpacing(16)
+        grid.setContentsMargins(10, 14, 10, 8)
+        grid.setHorizontalSpacing(14)
+        grid.setVerticalSpacing(4)
 
         self.lbl_queries = self._add_field(grid, 0, 0, "Interrogazioni:")
         self.lbl_valid = self._add_field(grid, 0, 2, "Risposte valide:")
@@ -58,12 +76,12 @@ class DiagnosticsPanel(QWidget):
         self.lbl_last_msg = self._add_field(grid, 3, 4, "Ultimo messaggio:", span=3)
 
         self.lbl_last_err = self._add_field(grid, 4, 0, "Ultimo errore:", span=7)
-
-        root.addWidget(top_box)
+        top_lay.addWidget(top_box)
 
         # Read-only diagnostic actions (blocked while recording)
         cmd_row = QHBoxLayout()
-        cmd_row.addWidget(QLabel("Diagnostica sola lettura (disabilitata durante registrazione):"))
+        cmd_row.setSpacing(8)
+        cmd_row.addWidget(QLabel("Diagnostica sola lettura:"))
 
         self.ping_btn = QPushButton("#PING Arduino")
         self.ping_btn.setObjectName("SecondaryBtn")
@@ -91,25 +109,37 @@ class DiagnosticsPanel(QWidget):
         self.clear_log_btn.clicked.connect(lambda: self.log_view.clear())
         cmd_row.addWidget(self.clear_log_btn)
 
-        root.addLayout(cmd_row)
+        top_lay.addLayout(cmd_row)
+        top_scroll.setWidget(top_widget)
+        splitter.addWidget(top_scroll)
 
-        # Bounded log output
+        # Bottom area: bounded log output + note
+        log_box = QWidget()
+        log_lay = QVBoxLayout(log_box)
+        log_lay.setContentsMargins(0, 0, 0, 0)
+        log_lay.setSpacing(4)
+
         self.log_view = QPlainTextEdit()
         self.log_view.setReadOnly(True)
+        self.log_view.setMinimumHeight(80)
         self.log_view.setMaximumBlockCount(self._max_log_lines)
         self.log_view.setStyleSheet(
             f"font-family: Consolas, monospace; font-size: 11px; color: {COLORS['text_primary']};"
         )
-        root.addWidget(self.log_view, stretch=1)
+        log_lay.addWidget(self.log_view, stretch=1)
 
         note = QLabel(
-            "Comandi query FT702LT previsti per versioni future (sola lettura, mai SET in v1.0): "
-            "MM (min/max), ER (error report), CF (datum offset), FL (filtro), HT (riscaldatore), "
-            "DF (formato dati), DL (ritardo risposta), BR (baud rate)."
+            "Comandi query FT702LT previsti per versioni future (sola lettura, mai SET in v1.x): "
+            "MM, ER, CF, FL, HT, DF, DL, BR."
         )
         note.setWordWrap(True)
         note.setStyleSheet(f"color: {COLORS['text_secondary']}; font-size: 11px;")
-        root.addWidget(note)
+        log_lay.addWidget(note)
+
+        splitter.addWidget(log_box)
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 2)
+        root.addWidget(splitter, stretch=1)
 
     @staticmethod
     def _add_field(
@@ -126,6 +156,15 @@ class DiagnosticsPanel(QWidget):
         grid.addWidget(k, row, col)
         grid.addWidget(v, row, col + 1, 1, span)
         return v
+
+    def apply_tokens(self, tokens: DesignTokens) -> None:
+        lay = self.layout()
+        if lay is not None:
+            m = max(4, tokens.panel_padding - 4)
+            lay.setContentsMargins(m, m, m, m)
+            lay.setSpacing(max(4, tokens.widget_spacing - 2))
+        for btn in (self.ping_btn, self.info_btn, self.probe_baud_btn, self.clear_log_btn):
+            btn.setMinimumHeight(tokens.button_min_height)
 
     def append_log(self, text: str) -> None:
         self.log_view.appendPlainText(text)

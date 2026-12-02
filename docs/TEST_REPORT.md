@@ -65,3 +65,47 @@
 
 1. **Installazione `PySide6` su connessione lenta (`ConnectionResetError 10054` sul pacchetto `PySide6_Addons` da 164,7 MB)**: sostituito il requisito con `PySide6-Essentials` (~81,9 MB), che fornisce tutti i moduli Qt effettivamente usati (`QtCore`, `QtGui`, `QtWidgets`) senza dipendenze superflue (WebEngine/3D/Multimedia).
 2. **Saturazione coda SQLite nel test accelerato 24 h (`STORAGE_QUEUE_OVERFLOW`)**: il ciclo sincrono accelerato generava 8.640 righe in < 0,2 s (> 40.000 righe/s), saturando la coda limitata da 4.096 elementi e attivando correttamente il meccanismo di arresto di sicurezza (dimostrando che la perdita silenziosa è impossibile). Aggiunto metodo pubblico `SessionManager.flush_storage()` per sincronizzare il test accelerato a blocchi da 1.000 intervalli e aggiunto un test di regressione dedicato per l'overflow coda.
+
+---
+
+## 6. Aggiornamento GUI Refinement & Layout Correction — V1.1
+
+- **Suite completa eseguita**: **52 passed, 0 failed** in `14.50 s` (`41` test di regressione preesistenti + `11` nuovi test parametrici in `tests/test_gui_refinement.py` che coprono integralmente i Gruppi A–F).
+- **Verifica visiva su backend Qt nativo Windows (`QT_PLATFORM=windows`)**: catturati 4 screenshot reali a 1280×720, 1366×768 e 1920×1080 (su display Windows 1920×1080 con scaling 150%) verificando l'avvio Hardware disconnesso, l'asse tempi $t \ge 0$, la scala Y configurabile (`5`, `20`, `30 m/s`), l'indicatore non invasivo di superamento scala e la bussola a 4 aree verticali separate.
+- **Aggiornamento Knowledge Graph (`graphify update .`)**: grafo aggiornato a `1003 nodi · 2875 archi · 50 community · 0 import cycles`, confermando la separazione tra GUI e DAQ Core.
+
+
+---
+
+## 5. V1.1 Responsive Desktop Architecture & Design System (Consolidamento Finale Pre-Commit)
+
+- **Suite completa**: **113 / 113 test PASS** (`35.35 s`, `QT_QPA_PLATFORM=offscreen`, Python `3.14.0`, PySide6-Essentials `6.12.1`):
+  - `41 / 41` test preesistenti DAQ/Protocollo/Storage/Statistiche/Recovery/Performance preservati.
+  - `11 / 11` test V1.1 GUI Refinement preservati (`tests/test_gui_refinement.py`).
+  - `61 / 61` nuovi test Responsive Desktop Architecture (`tests/test_responsive_architecture.py`):
+    - Gruppo A (`SCREEN-01..06`): `ScreenMetrics` (distinzione pixel fisici vs DIP logici, area disponibile, resize, mock `screenChanged`, DPR `1.0/1.25/1.5/2.0`).
+    - Gruppo B (`PROFILE-01..10`): 5 profili (`COMPACT`, `STANDARD`, `FULL_HD`, `EXTENDED`, `ULTRA`), vincoli verticali indipendenti, isteresi `32 DIP`, fallback degradato `< 1100×620 DIP`.
+    - Gruppo C (`DESIGN-01..07`): `DesignTokens`, cache QSS per profilo, font esclusivamente in `pt`, zero duplicazione widget/controller.
+    - Gruppo D (`WIDGET-01..12`): adattamento dei 7 widget + `QStatusBar`, 4 aree bussola, `t >= 0`, zero overlap pagine `QTabWidget`.
+    - Gruppo E (`PREF-01..07`): persistenza splitter per profilo clamped `[0.15, 0.85]`, retrocompatibilità JSON legacy, recovery JSON corrotto, avvio Hardware disconnesso.
+    - Gruppo F (`PERF-01..10`): stress resize, ciclo 5 profili, zero leak `QWidget`, zero duplicazione segnali Qt, zero perdita campioni in registrazione live durante cambi profilo, zero QSS churn intra-profilo.
+    - Matrice geometrica headless **32 configurazioni** (`8 risoluzioni × 4 DPI`) + **4 sottoprocessi `QT_SCALE_FACTOR` emulati**.
+- **Benchmark BEFORE vs AFTER (`benchmark_gui.py`)**: avvio `505.77 ms → 272.48 ms` (-46.1%), CPU idle `17.69% → 14.49%` (-18.1%), CPU 5 Hz `25.56% → 22.65%` (-11.4%), resize intra-profilo `19.44 ms` medio, transizione cross-profilo `46.74 ms` medio.
+- **Rendering reale Windows nativo**: verificato su display fisico host `1920×1080 @ 125%` (`dpr = 1.25`, `COMPACT` ripristinata e `STANDARD` massimizzata). Test fisici OS DPI 100%/150%/200% e multi-monitor fisico classificati **NOT RUN** per vincolo hardware host.
+- **Knowledge Graph (`graphify update .`)**: aggiornato a `1117 nodi · 3200 archi · 59 community · 0 cicli di importazione`.
+- **Report completo**: vedere `RESPONSIVE_DESKTOP_ARCHITECTURE_REPORT.md` nella root del repository. Accettazione estetica finale utente: **PENDING**.
+
+
+---
+
+## 6. V1.1.C Display Settings & Manual Resolution Control
+
+- **Suite completa**: **132 / 132 test PASS** (`41` V1.0 + `11` V1.1.A + `61` V1.1.B + `19` V1.1.C in `tests/test_display_settings.py`):
+  - `SETTINGS-01..05`: apertura dialog estendibile `DisplaySettingsDialog`, accessibilità pulsante ingranaggio nei 5 profili e Fullscreen, `Applica`, `OK`, `Annulla`, `Ripristina impostazioni predefinite`.
+  - `RES-01..12`: tutte le 9 opzioni di risoluzione (`AUTO`, `1280×720` .. `3840×2160`), clamping sicuro entro `availableGeometry()`, 4 livelli `QT_SCALE_FACTOR` emulati, conferma temporizzata 15 s con ripristino automatico reale (`DisplayConfirmDialog`).
+  - `WINDOW-01..06`: `Finestra`, `Massimizzata`, `Schermo intero`, uscita tramite `ESC` e pulsante dedicato, conservazione geometria precedente.
+  - `PROFILE-01..09`: selezione `Automatico` e manuale `Compact..Ultra`, fallback sicuro per viewport incompatibili, preservazione singole istanze dei 7 widget.
+  - `PREF-01..06`: salvataggio/ripristino preferenze display, retrocompatibilità JSON legacy, recovery configurazioni corrotte, clamping sicuro su monitor diverso, avvio Hardware disconnesso.
+  - `PERF-01..08`: cambio risoluzione/profilo/modalità durante acquisizione 5 Hz e registrazione attiva senza perdita campioni; stress 100 cambi consecutivi su Windows nativo (`30.83 ms` avg, `95.45 ms` max, `388 → 388` `QWidget`, `+62.74 KB` delta RAM `tracemalloc`, zero duplicazione segnali Qt).
+- **Knowledge Graph (`graphify update .`)**: `1250 nodi · 3608 archi · 53 community · 0 cicli di importazione` su 47 moduli Python.
+- **Report completo**: vedere `DISPLAY_SETTINGS_REPORT.md` nella root del repository. Accettazione estetica finale utente: **PENDING**.

@@ -53,3 +53,34 @@ Sono isolati quattro domini esecutivi:
 
 - `journal_mode=WAL`: consente letture concorrenti dalla GUI (paginazione tabella) e dall'exporter mentre il writer thread scrive, riducendo la contesa di lock.
 - `synchronous=NORMAL`: offre un ottimo equilibrio tra throughput (supporta facilmente >50 Hz di stress) e durabilità in modalità WAL. Tutte le transazioni confermate sopravvivono a crash dell'applicazione; in caso di improvvisa mancanza di corrente del sistema operativo, l'ultimo frame WAL non ancora checkpointato potrebbe andare perso (non si garantisce il recupero dei dati non committati).
+
+
+---
+
+## 7. Architettura GUI Responsive Desktop & Design System (V1.1)
+
+La presentazione desktop (`gui_python/gui/`) adotta un'architettura responsive event-driven completamente disaccoppiata dal DAQ Core:
+
+- **`gui_python/gui/design_system.py`**:
+  - `ScreenMetrics`: distingue pixel fisici, DIP logici Qt (`QScreen.geometry()`), area disponibile (`availableGeometry()`), DPR, DPI logici e viewport interno (`contentsRect()`), evitando ogni doppia divisione per DPR.
+  - `LayoutProfile` e `select_layout_profile()`: 5 profili (`COMPACT`, `STANDARD`, `FULL_HD`, `EXTENDED`, `ULTRA`) governati da soglie indipendenti su larghezza e altezza in DIP con banda di isteresi `32 DIP` e fallback degradato scrollabile sotto `1100 × 620 DIP`.
+  - `DesignTokens` (`DESIGN_TOKENS_BY_PROFILE`): sorgente unica di verità per margini, spaziature, padding, altezze minime controlli/righe LUT, font in `pt`, dimensioni bussola/grafici e proporzioni splitter.
+- **`gui_python/gui/responsive_controller.py`**:
+  - `ResponsiveLayoutController`: ascolta `resizeEvent` e `QWindow.screenChanged` con debounce `60 ms`, isteresi e guardia zero-work (nessuna ricostruzione se il profilo non cambia).
+- **`gui_python/gui/theme.py`**:
+  - `build_stylesheet(tokens)`: genera e memorizza in cache (`_QSS_CACHE`) il foglio di stile per ciascun profilo con font espressi esclusivamente in `pt` per piena compatibilità High-DPI.
+- **`gui_python/gui/main_window.py`**:
+  - Gestisce i 7 widget come **singole istanze persistenti** (zero duplicazione di widget, controller o connessioni segnale Qt), riparentando i pannelli inferiori tra `TABS` (`COMPACT`/`STANDARD`/`FULL_HD`), `LUT_AND_TABS` (`EXTENDED`) e `THREE_PANE` (`ULTRA`), con `QStatusBar` dedicata a profilo, viewport, scaling, sorgente e sessione.
+  - Persiste in `GuiPreferences` (`gui_python/core/preferences.py`) rapporti splitter normalizzati e protetti (`[0.15, 0.85]`) per singolo profilo, senza mai salvare un profilo fisso né abilitare la simulazione automatica all'avvio.
+
+
+---
+
+## 8. Controllo Manuale Visualizzazione e Risoluzione (V1.1.C)
+
+- **`gui_python/gui/widgets/display_settings_dialog.py`**:
+  - `DisplaySettingsDialog`: finestra `QDialog` estendibile (sidebar categorie `QListWidget` + `QStackedWidget` scrollabile) con la sezione **Visualizzazione** (risoluzione finestra, modalità finestra, profilo layout, informazioni live `ScreenMetrics` guidate da segnali, pulsanti `Ripristina`, `Applica`, `OK`, `Annulla`).
+  - `DisplayConfirmDialog`: conferma temporizzata a 15 secondi con ripristino automatico dello snapshot precedente in caso di mancata conferma.
+  - `build_gear_icon()`: icona vettoriale a ingranaggio resa via `QPainter` per il pulsante sempre accessibile nell'angolo superiore destro di `ConnectionPanel`.
+- **`MainWindow` & `ResponsiveLayoutController`**:
+  - Gestione atomica di `DisplaySettingsSnapshot` tramite `apply_display_settings()`, clamping sicuro entro `availableGeometry()` (`clamp_window_size_to_available()` + `_ensure_on_screen()`), profili manuali protetti da fallback geometrico (`resolve_effective_profile()`), modalità `Finestra`/`Massimizzata`/`Schermo intero` con uscita tramite `ESC` e pulsante grafico dedicato, persistenza retrocompatibile in `GuiPreferences` senza mai alterare l'avvio Hardware disconnesso né interrompere acquisizioni o registrazioni attive.

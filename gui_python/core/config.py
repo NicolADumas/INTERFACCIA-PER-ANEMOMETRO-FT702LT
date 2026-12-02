@@ -57,6 +57,8 @@ class StorageConfig:
 class GuiConfig:
     refresh_rate_hz: int = 15
     default_plot_window_s: int = 60
+    default_max_speed_mps: float = 20.0
+    default_autoscale_y: bool = False
     lookup_preview_limit: int = 2000
     diagnostics_log_max_lines: int = 500
 
