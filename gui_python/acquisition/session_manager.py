@@ -29,7 +29,7 @@ from gui_python.core.models import (
     StatisticsSource,
     WindSample,
 )
-from gui_python.storage.session_storage import SessionStorage
+from gui_python.storage.session_storage import SessionStorage, StorageMetrics
 
 
 logger = logging.getLogger(__name__)
@@ -212,6 +212,10 @@ class SessionManager:
         self._n_lookup_missing = 0
         self._n_lookup_invalid = 0
         self._termination_reason = ""
+        self._last_storage_metrics = StorageMetrics()
+        self._session_rev = 0
+        self._lut_rev = 0
+        self._stats_rev = 0
 
     @property
     def state(self) -> SessionState:
@@ -247,6 +251,27 @@ class SessionManager:
     def storage_dropped_items(self) -> int:
         with self._lock:
             return self._storage.dropped_items if self._storage is not None else 0
+
+    def get_storage_metrics(self) -> StorageMetrics:
+        with self._lock:
+            st = self._storage
+            cached = self._last_storage_metrics
+        return st.get_metrics() if st is not None else cached
+
+    @property
+    def session_rev(self) -> int:
+        with self._lock:
+            return self._session_rev
+
+    @property
+    def lut_rev(self) -> int:
+        with self._lock:
+            return self._lut_rev
+
+    @property
+    def stats_rev(self) -> int:
+        with self._lock:
+            return self._stats_rev
 
     def flush_storage(self, timeout_s: float = 5.0) -> bool:
         """Wait until all currently queued SQLite writes are committed to disk."""
@@ -368,6 +393,9 @@ class SessionManager:
             self._n_lookup_invalid = 0
             self._termination_reason = ""
             self._state = SessionState.RECORDING
+            self._session_rev += 1
+            self._lut_rev += 1
+            self._stats_rev += 1
 
             logger.info(
                 "Started session %s (Ts=%.3fs, mode=%s, source=%s)",
@@ -401,6 +429,7 @@ class SessionManager:
                 self._n_raw_invalid += 1
 
             self._raw_logger.record(sample)
+            self._stats_rev += 1
             if self._raw_logger.enabled:
                 self._storage.enqueue_raw_sample(sample)
 
@@ -442,6 +471,8 @@ class SessionManager:
             self._lut_stats.record(row)
             self._preview_rows.append(row)
             self._storage.enqueue_lookup_row(row)
+            self._lut_rev += 1
+            self._stats_rev += 1
             emitted.append(row)
         return emitted
 
@@ -509,6 +540,9 @@ class SessionManager:
 
         if storage is not None:
             storage.close(final_metadata=meta)
+            with self._lock:
+                self._last_storage_metrics = storage.get_metrics()
+                self._session_rev += 1
 
         logger.info(
             "Finalized session %s -> %s (reason=%s, lut=%d, raw=%d)",
@@ -549,6 +583,9 @@ class SessionManager:
             self._last_db_path = None
             self._last_session_dir = None
             self._state = SessionState.IDLE
+            self._session_rev += 1
+            self._lut_rev += 1
+            self._stats_rev += 1
 
     def get_preview_rows(self) -> list[LookupRow]:
         with self._lock:

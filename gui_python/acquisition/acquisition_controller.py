@@ -6,15 +6,18 @@ from collections import deque
 import logging
 from pathlib import Path
 import queue
+import shutil
 import threading
+import time
 from typing import Callable, Optional
 
 from gui_python.acquisition.acquisition_buffer import AcquisitionBuffer
+from gui_python.acquisition.reconnect_manager import ReconnectManager, ReconnectPolicy
 from gui_python.acquisition.session_manager import SessionManager, SessionSummaryCounters
 from gui_python.analysis.wind_statistics import WindStatistics
 from gui_python.communication.data_source import DataSource
 from gui_python.core.application_state import ApplicationState
-from gui_python.core.clock import Clock, SystemClock
+from gui_python.core.clock import Clock, SystemClock, format_utc_iso
 from gui_python.core.config import AppConfig
 from gui_python.core.events import (
     ConnectionStateEvent,
@@ -25,12 +28,17 @@ from gui_python.core.events import (
 from gui_python.core.models import (
     ConnectionState,
     ControlMessage,
+    DataReconciliationSnapshot,
     DataSourceType,
     DiagnosticsSnapshot,
     DirectionReference,
+    FaultEvent,
+    FaultSeverity,
+    HealthStatus,
     LookupRow,
     OperatorMetadata,
     QualityCode,
+    RevisionSnapshot,
     SamplingMode,
     SessionMetadata,
     SessionState,
@@ -82,6 +90,7 @@ class AcquisitionController:
         self._on_log_message = on_log_message
         self._on_lookup_row = on_lookup_row
         self._on_session_alert = on_session_alert
+        self._recordings_dir = Path(recordings_dir or config.storage.recordings_dir)
 
         self._session_manager = SessionManager(
             config=config,
@@ -107,11 +116,36 @@ class AcquisitionController:
             storage_queue_maxsize=config.acquisition.storage_queue_maxsize,
         )
         self._rate_timestamps_ns: deque[int] = deque(maxlen=64)
+        self._jitter_ms_window: deque[float] = deque(maxlen=64)
+        self._last_rx_ns_for_jitter: Optional[int] = None
+        self._last_sample_key: Optional[tuple[str, int]] = None
         self._consecutive_errors = 0
         self._sim_scenario: Optional[str] = None
         self._sim_seed: Optional[int] = None
 
+        # V1.2 revision counters (P06), fault log (P07), health & watchdog (P08)
+        self._rev_lock = threading.Lock()
+        self._acquisition_rev = 0
+        self._connection_rev = 0
+        self._diagnostics_rev = 0
+
+        self._fault_events: deque[FaultEvent] = deque(maxlen=500)
+        self._fault_last_ts: dict[str, float] = {}
+        self._fault_suppressed_count = 0
+        self._last_worker_activity_ns: int = self._clock.monotonic_ns()
+        self._cached_disk_free_mb: Optional[float] = None
+        self._last_disk_check_mono: float = 0.0
+        self._reconnect_manager = ReconnectManager(ReconnectPolicy(enabled=False))
+
         self._start_dispatcher()
+
+    @property
+    def reconnect_manager(self) -> ReconnectManager:
+        return self._reconnect_manager
+
+    def set_reconnect_policy(self, policy: ReconnectPolicy) -> None:
+        """Configure opt-in hardware reconnect policy (NEVER enables simulation fallback)."""
+        self._reconnect_manager.set_policy(policy)
 
     @property
     def app_state(self) -> ApplicationState:
@@ -175,6 +209,10 @@ class AcquisitionController:
                 f"Connessione a {source.port_label}...",
             )
             source.set_direction_offset(self._state.direction_offset_deg)
+            if source.source_type == DataSourceType.HARDWARE and source.port_label:
+                self._reconnect_manager.authorize_hardware_port(source.port_label)
+            else:
+                self._reconnect_manager.revoke()
             source.start()
             self._log(
                 f"Avviata sorgente {source.source_type.value} ({source.port_label})"
@@ -188,6 +226,7 @@ class AcquisitionController:
         4. Preserve acquired Lookup Table for subsequent export.
         """
         with self._source_lock:
+            self._reconnect_manager.revoke()
             if self._session_manager.is_recording:
                 self._session_manager.stop_session(
                     reason="STOP_CONNECTION",
@@ -210,6 +249,7 @@ class AcquisitionController:
             self._diag.arduino_state = "DISCONNESSO"
             self._diag.effective_rate_hz = 0.0
             self._rate_timestamps_ns.clear()
+        self._bump_rev(conn=True, diag=True)
 
     def is_connected_and_operational(self) -> bool:
         st = self._state.connection_state
@@ -287,6 +327,7 @@ class AcquisitionController:
         self._state.set_session_state(SessionState.RECORDING, meta.session_id)
         with self._diag_lock:
             self._diag.storage_state = f"REGISTRAZIONE ({meta.session_id})"
+        self._bump_rev(diag=True)
         self._log(
             f"Avviata misurazione {meta.session_id} — Ts={sampling_period_s}s, modalità={sampling_mode.value}"
         )
@@ -301,6 +342,7 @@ class AcquisitionController:
         self._state.set_session_state(self._session_manager.state)
         with self._diag_lock:
             self._diag.storage_state = f"COMPLETATA ({meta.session_id})" if meta else "INATTIVO"
+        self._bump_rev(diag=True)
         if meta is not None:
             self._log(
                 f"Misurazione {meta.session_id} terminata ({reason}): "
@@ -315,6 +357,7 @@ class AcquisitionController:
         self._state.set_session_state(SessionState.IDLE)
         with self._diag_lock:
             self._diag.storage_state = "INATTIVO"
+        self._bump_rev(diag=True)
         self._log("Periodo di misurazione resettato (i file delle sessioni salvate restano su disco).")
 
     def notify_sample_queue_overflow(self) -> None:
@@ -322,6 +365,13 @@ class AcquisitionController:
         with self._diag_lock:
             self._diag.dropped_samples += 1
             self._diag.last_error_message = "QUEUE_OVERFLOW: coda campioni satura"
+        self._record_fault(
+            "SAMPLE_QUEUE_OVERFLOW",
+            "AcquisitionController",
+            "Saturazione coda campioni: perdita dati rilevata",
+            FaultSeverity.CRITICAL,
+        )
+        self._bump_rev(diag=True)
         self._log("ERRORE CRITICO: saturazione coda campioni (perdita dati rilevata).")
         if self._session_manager.is_recording:
             self._session_manager.stop_session(
@@ -335,6 +385,128 @@ class AcquisitionController:
                 "La registrazione è stata interrotta in sicurezza perché la coda di acquisizione si è saturata.",
             )
 
+    def get_revisions(self) -> RevisionSnapshot:
+        """Return independent domain revision counters for Zero-Work GUI polling (P06)."""
+        with self._rev_lock:
+            acq = self._acquisition_rev
+            conn = self._connection_rev
+            diag = self._diagnostics_rev
+        return RevisionSnapshot(
+            acquisition_rev=acq,
+            buffer_rev=self._live_buffer.revision,
+            connection_rev=conn,
+            session_rev=self._session_manager.session_rev,
+            lut_rev=self._session_manager.lut_rev,
+            stats_rev=self._session_manager.stats_rev,
+            diagnostics_rev=diag,
+        )
+
+    def get_fault_events(self, limit: int = 100) -> list[FaultEvent]:
+        with self._diag_lock:
+            items = list(self._fault_events)
+        return items[-max(1, int(limit)):]
+
+    def _record_fault(
+        self,
+        code: str,
+        origin: str,
+        description: str,
+        severity: FaultSeverity,
+        *,
+        context: str = "",
+        recovery_status: str = "NONE",
+        rate_limit_s: float = 1.0,
+    ) -> None:
+        now_m = time.monotonic()
+        with self._diag_lock:
+            prev = self._fault_last_ts.get(code, 0.0)
+            if rate_limit_s > 0.0 and (now_m - prev) < rate_limit_s and severity in (
+                FaultSeverity.INFO,
+                FaultSeverity.WARNING,
+                FaultSeverity.RECOVERABLE,
+            ):
+                self._fault_suppressed_count += 1
+                return
+            self._fault_last_ts[code] = now_m
+            ev = FaultEvent(
+                code=code,
+                origin=origin,
+                timestamp_utc=format_utc_iso(self._clock.utc_now()),
+                monotonic_ns=self._clock.monotonic_ns(),
+                description=description,
+                severity=severity,
+                context=context,
+                session_id=self._state.active_session_id,
+                recovery_status=recovery_status,
+            )
+            self._fault_events.append(ev)
+
+    def _bump_rev(self, *, acq: bool = False, conn: bool = False, diag: bool = False) -> None:
+        with self._rev_lock:
+            if acq:
+                self._acquisition_rev += 1
+            if conn:
+                self._connection_rev += 1
+            if diag:
+                self._diagnostics_rev += 1
+
+    def check_watchdog(self, stall_threshold_s: float = 10.0) -> bool:
+        """Return True if controller/source is healthy or legitimately idle; False if stalled (P07.5)."""
+        conn_st = self._state.connection_state
+        if conn_st in (ConnectionState.DISCONNECTED, ConnectionState.ERROR, ConnectionState.STOPPING):
+            return True
+        if self._dispatch_thread is None or not self._dispatch_thread.is_alive():
+            return False
+        age_s = (self._clock.monotonic_ns() - self._last_worker_activity_ns) / 1_000_000_000.0
+        return age_s <= max(2.0, float(stall_threshold_s))
+
+    def _get_disk_free_mb_cached(self) -> Optional[float]:
+        now = time.monotonic()
+        if self._cached_disk_free_mb is not None and (now - self._last_disk_check_mono) < 10.0:
+            return self._cached_disk_free_mb
+        try:
+            probe = self._recordings_dir if self._recordings_dir.exists() else Path.cwd()
+            free_mb = round(shutil.disk_usage(probe).free / (1024.0 * 1024.0), 1)
+            self._cached_disk_free_mb = free_mb
+            self._last_disk_check_mono = now
+            return free_mb
+        except OSError:
+            return self._cached_disk_free_mb
+
+    def get_reconciliation(self) -> DataReconciliationSnapshot:
+        """Mutually-exclusive count reconciliation from source attempts to committed SQLite rows (P10.7)."""
+        st_m = self._session_manager.get_storage_metrics()
+        counters = self._session_manager.get_counters()
+        src_attempts = 0
+        src_missed = 0
+        with self._source_lock:
+            if self._source is not None:
+                src_attempts = int(getattr(self._source, "total_attempts", 0))
+                src_missed = int(getattr(self._source, "missed_deadlines", 0))
+        with self._diag_lock:
+            total_q = self._diag.total_queries
+            valid_r = self._diag.valid_responses
+            invalid_r = max(0, total_q - valid_r)
+            dups = self._diag.duplicate_samples
+            missed = max(self._diag.missed_deadlines, src_missed)
+            drop_s = self._diag.dropped_samples
+            intr = self._diag.interruptions_count
+        return DataReconciliationSnapshot(
+            total_attempts=max(src_attempts, total_q),
+            responses_received=total_q,
+            valid_samples=valid_r,
+            invalid_samples=invalid_r,
+            duplicate_samples=dups,
+            missed_deadlines=missed,
+            dropped_sample_queue=drop_s,
+            dropped_storage_queue=self._session_manager.storage_dropped_items,
+            raw_enqueued_storage=counters.n_raw_samples,
+            raw_committed_storage=st_m.raw_committed,
+            lut_rows_generated=counters.n_lookup_rows,
+            lut_rows_committed=st_m.lut_committed,
+            interruptions_count=intr,
+        )
+
     def get_diagnostics(self) -> DiagnosticsSnapshot:
         now_ns = self._clock.monotonic_ns()
         last_valid = self._state.last_valid_sample
@@ -342,17 +514,59 @@ class AcquisitionController:
 
         age_s: Optional[float] = None
         is_stale = False
+        conn_st = self._state.connection_state
         if last_valid is not None:
             age_s = max(0.0, (now_ns - last_valid.received_monotonic_ns) / 1_000_000_000.0)
-            if self._state.connection_state in (
+            if conn_st in (
                 ConnectionState.LIVE,
                 ConnectionState.DEGRADED,
                 ConnectionState.WAITING_SENSOR,
             ):
                 is_stale = age_s > stale_timeout
 
+        st_m = self._session_manager.get_storage_metrics()
+        sess_st = self._session_manager.state
+        disk_free_mb = self._get_disk_free_mb_cached()
+        wd_ok = self.check_watchdog()
+
+        src_missed = 0
+        with self._source_lock:
+            if self._source is not None:
+                src_missed = int(getattr(self._source, "missed_deadlines", 0))
+
         with self._diag_lock:
             rate = self._compute_rate_hz_locked(now_ns)
+            qsz = self._event_queue.qsize()
+            if qsz > self._diag.sample_queue_hwm:
+                self._diag.sample_queue_hwm = qsz
+            jitter_avg = (
+                round(sum(self._jitter_ms_window) / len(self._jitter_ms_window), 2)
+                if self._jitter_ms_window
+                else 0.0
+            )
+            jitter_max = round(max(self._jitter_ms_window), 2) if self._jitter_ms_window else 0.0
+            missed_total = max(self._diag.missed_deadlines, src_missed)
+
+            if (
+                sess_st == SessionState.STORAGE_ERROR
+                or self._diag.dropped_samples > 0
+                or self._session_manager.storage_dropped_items > 0
+                or conn_st == ConnectionState.ERROR
+                or not wd_ok
+                or (disk_free_mb is not None and disk_free_mb < 50.0)
+            ):
+                health = HealthStatus.CRITICAL
+            elif conn_st == ConnectionState.DISCONNECTED:
+                health = HealthStatus.OFFLINE
+            elif (
+                conn_st == ConnectionState.DEGRADED
+                or is_stale
+                or (disk_free_mb is not None and disk_free_mb < 250.0)
+            ):
+                health = HealthStatus.DEGRADED
+            else:
+                health = HealthStatus.HEALTHY
+
             return DiagnosticsSnapshot(
                 total_queries=self._diag.total_queries,
                 valid_responses=self._diag.valid_responses,
@@ -368,18 +582,33 @@ class AcquisitionController:
                 effective_rate_hz=rate,
                 last_raw_message=self._diag.last_raw_message,
                 last_error_message=self._diag.last_error_message,
-                connection_state=self._state.connection_state,
+                connection_state=conn_st,
                 arduino_state=self._diag.arduino_state,
                 storage_state=self._diag.storage_state,
-                sample_queue_size=self._event_queue.qsize(),
+                sample_queue_size=qsz,
                 sample_queue_maxsize=self._event_queue.maxsize,
-                storage_queue_size=self._session_manager.storage_queue_size,
+                storage_queue_size=st_m.queue_size,
                 storage_queue_maxsize=self._config.acquisition.storage_queue_maxsize,
                 dropped_samples=self._diag.dropped_samples,
                 dropped_storage_items=self._session_manager.storage_dropped_items,
                 timing_overruns=self._diag.timing_overruns,
                 is_stale=is_stale,
                 last_valid_age_s=age_s,
+                missed_deadlines=missed_total,
+                duplicate_samples=self._diag.duplicate_samples,
+                jitter_ms_avg=jitter_avg,
+                jitter_ms_max=jitter_max,
+                sample_queue_hwm=self._diag.sample_queue_hwm,
+                storage_queue_hwm=st_m.queue_hwm,
+                storage_rows_enqueued=st_m.rows_enqueued,
+                storage_rows_committed=st_m.rows_committed,
+                storage_last_commit_ms=st_m.last_commit_ms,
+                storage_wal_bytes=st_m.wal_bytes,
+                storage_db_bytes=st_m.db_bytes,
+                health_status=health,
+                watchdog_ok=wd_ok,
+                interruptions_count=self._diag.interruptions_count,
+                disk_free_mb=disk_free_mb,
             )
 
     def get_session_counters(self) -> SessionSummaryCounters:
@@ -396,13 +625,21 @@ class AcquisitionController:
 
     def _dispatch_loop(self) -> None:
         while not self._stop_dispatch.is_set():
+            timeout_s = 0.05 if self._session_manager.is_recording else 0.5
             try:
-                ev = self._event_queue.get(timeout=0.05)
+                ev = self._event_queue.get(timeout=timeout_s)
+                self._last_worker_activity_ns = self._clock.monotonic_ns()
                 self._process_event(ev)
             except queue.Empty:
                 pass
             except Exception as exc:
                 logger.exception("Unhandled error in AcquisitionController dispatch loop: %s", exc)
+                self._record_fault(
+                    "DISPATCH_EXCEPTION",
+                    "AcquisitionController",
+                    str(exc),
+                    FaultSeverity.CRITICAL,
+                )
 
             # Advance session scheduler periodically so silence still produces MISSING LUT rows
             if self._session_manager.is_recording:
@@ -439,6 +676,31 @@ class AcquisitionController:
                     "La sessione attiva è stata terminata (INTERRUPTED) a seguito di un reset di Arduino.",
                 )
 
+        # Duplicate detection by (connection_id, sequence_id) or (connection_id, arduino_unwrapped_ms)
+        # Note: identical wind speed/direction with distinct sequence_id & timestamp are ALWAYS valid!
+        is_duplicate = False
+        with self._diag_lock:
+            dup_key = (
+                sample.connection_id,
+                int(sample.sequence_id),
+                None if sample.arduino_unwrapped_ms is None else int(sample.arduino_unwrapped_ms),
+            )
+            if self._last_sample_key == dup_key:
+                self._diag.duplicate_samples += 1
+                is_duplicate = True
+            else:
+                self._last_sample_key = dup_key
+
+        if is_duplicate:
+            self._record_fault(
+                "DUPLICATE_SAMPLE",
+                "AcquisitionController",
+                f"Campione duplicato ignorato (seq={sample.sequence_id})",
+                FaultSeverity.WARNING,
+            )
+            self._bump_rev(diag=True)
+            return
+
         self._state.record_sample(sample)
         self._live_buffer.append(sample)
 
@@ -447,11 +709,25 @@ class AcquisitionController:
             self._diag.last_raw_message = ev.raw_line
             self._rate_timestamps_ns.append(sample.received_monotonic_ns)
 
+            if self._last_rx_ns_for_jitter is not None:
+                dt_ms = (sample.received_monotonic_ns - self._last_rx_ns_for_jitter) / 1_000_000.0
+                nom_ms = float(self._state.device_info_snapshot().get("nominal_poll_ms", 200))
+                if nom_ms > 0 and 0.0 <= dt_ms < (nom_ms * 10.0):
+                    self._jitter_ms_window.append(abs(dt_ms - nom_ms))
+            self._last_rx_ns_for_jitter = sample.received_monotonic_ns
+
+            qsz = self._event_queue.qsize()
+            if qsz > self._diag.sample_queue_hwm:
+                self._diag.sample_queue_hwm = qsz
+
             if sample.is_valid:
                 self._diag.valid_responses += 1
                 self._consecutive_errors = 0
+                prev_st = self._state.connection_state
                 self._state.set_connection_state(ConnectionState.LIVE, "Acquisizione LIVE")
                 self._diag.arduino_state = "ATTIVO"
+                if prev_st != ConnectionState.LIVE:
+                    self._bump_rev(conn=True)
             else:
                 self._consecutive_errors += 1
                 self._record_sample_error_locked(sample)
@@ -463,6 +739,9 @@ class AcquisitionController:
                         ConnectionState.DEGRADED,
                         f"Comunicazione degradata ({sample.quality_code.value})",
                     )
+                    self._bump_rev(conn=True)
+
+        self._bump_rev(acq=True, diag=True)
 
         if self._session_manager.is_recording:
             self._session_manager.ingest_sample(sample)
@@ -538,6 +817,7 @@ class AcquisitionController:
 
     def _handle_connection_state_event(self, ev: ConnectionStateEvent) -> None:
         self._state.set_connection_state(ev.state, ev.detail)
+        self._bump_rev(conn=True, diag=True)
         with self._diag_lock:
             self._diag.connection_state = ev.state
             if ev.state == ConnectionState.DISCONNECTED:
@@ -548,6 +828,15 @@ class AcquisitionController:
 
         if ev.state in (ConnectionState.DISCONNECTED, ConnectionState.ERROR):
             if self._session_manager.is_recording:
+                with self._diag_lock:
+                    self._diag.interruptions_count += 1
+                self._record_fault(
+                    "CONNECTION_LOST",
+                    "DataSource",
+                    ev.detail,
+                    FaultSeverity.RECOVERABLE,
+                    recovery_status="SESSION_INTERRUPTED",
+                )
                 self._session_manager.stop_session(
                     reason=f"DISCONNECTED ({ev.detail})",
                     interrupted=True,
@@ -621,7 +910,11 @@ class AcquisitionController:
                 storage_queue_maxsize=self._config.acquisition.storage_queue_maxsize,
             )
             self._rate_timestamps_ns.clear()
+            self._jitter_ms_window.clear()
+            self._last_rx_ns_for_jitter = None
+            self._last_sample_key = None
             self._consecutive_errors = 0
+        self._bump_rev(conn=True, diag=True)
 
     def _clear_event_queue(self) -> None:
         while True:

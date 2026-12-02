@@ -281,30 +281,63 @@ class MeasurementPanel(QGroupBox):
         *,
         source_operational: bool,
         effective_rate_hz: float,
-    ) -> None:
+    ) -> bool:
+        total_s = int(counters.duration_s)
+        req_hz = 1.0 / max(0.2, float(self.ts_spin.value()))
+        rate_warn = bool(
+            source_operational and effective_rate_hz > 0.1 and effective_rate_hz < (req_hz * 0.92)
+        )
+        state_key = (
+            counters.state,
+            counters.session_id,
+            total_s,
+            counters.n_lookup_rows,
+            counters.n_raw_samples,
+            counters.n_valid_samples,
+            counters.n_missing_lut,
+            counters.n_invalid_samples,
+            bool(source_operational),
+            rate_warn,
+            round(effective_rate_hz, 2) if rate_warn else None,
+        )
+        if getattr(self, "_last_state_key", None) == state_key:
+            return False
+        self._last_state_key = state_key
+
         label, color = SESSION_STATE_LABELS_IT.get(
             counters.state, (counters.state.value, COLORS["muted"])
         )
         fg = "#FFFFFF" if color in (COLORS["muted"], COLORS["err_red"]) else "#0B1220"
-        self.rec_badge.setText("● REC" if counters.state == SessionState.RECORDING else label)
-        self.rec_badge.setStyleSheet(build_badge_style(color, fg))
+        badge_txt = "● REC" if counters.state == SessionState.RECORDING else label
+        badge_style = build_badge_style(color, fg)
+        if self.rec_badge.text() != badge_txt:
+            self.rec_badge.setText(badge_txt)
+        if self.rec_badge.styleSheet() != badge_style:
+            self.rec_badge.setStyleSheet(badge_style)
 
         recording = counters.state == SessionState.RECORDING
         # Lock Ts, mode, raw save, metadata during active recording
-        self.ts_preset_combo.setEnabled(not recording)
-        self.ts_spin.setEnabled(not recording)
-        self.mode_combo.setEnabled(not recording)
-        self.save_raw_cb.setEnabled(not recording)
-        self.meta_btn.setEnabled(not recording)
+        if self.ts_preset_combo.isEnabled() == recording:
+            self.ts_preset_combo.setEnabled(not recording)
+            self.ts_spin.setEnabled(not recording)
+            self.mode_combo.setEnabled(not recording)
+            self.save_raw_cb.setEnabled(not recording)
+            self.meta_btn.setEnabled(not recording)
 
-        self.start_btn.setEnabled(source_operational and not recording)
-        self.stop_btn.setEnabled(recording)
+        can_start = bool(source_operational and not recording)
+        if self.start_btn.isEnabled() != can_start:
+            self.start_btn.setEnabled(can_start)
+        if self.stop_btn.isEnabled() != recording:
+            self.stop_btn.setEnabled(recording)
 
-        self.session_id_label.setText(f"Sessione: {counters.session_id or '—'}")
-        total_s = int(counters.duration_s)
+        sess_txt = f"Sessione: {counters.session_id or '—'}"
+        if self.session_id_label.text() != sess_txt:
+            self.session_id_label.setText(sess_txt)
         h, rem = divmod(total_s, 3600)
         m, s = divmod(rem, 60)
-        self.duration_label.setText(f"Durata: {h:02d}:{m:02d}:{s:02d}")
+        dur_txt = f"Durata: {h:02d}:{m:02d}:{s:02d}"
+        if self.duration_label.text() != dur_txt:
+            self.duration_label.setText(dur_txt)
         self.lut_count_label.setText(f"Righe LUT: {counters.n_lookup_rows}")
         self.raw_count_label.setText(f"Grezzi: {counters.n_raw_samples}")
         self.valid_count_label.setText(f"Validi: {counters.n_valid_samples}")
@@ -312,13 +345,14 @@ class MeasurementPanel(QGroupBox):
         self.invalid_count_label.setText(f"Invalidi: {counters.n_invalid_samples}")
 
         # Warn user if sensor effective rate is lower than required LUT frequency (1 / Ts)
-        req_hz = 1.0 / max(0.2, float(self.ts_spin.value()))
-        if source_operational and effective_rate_hz > 0.1 and effective_rate_hz < (req_hz * 0.92):
+        if rate_warn:
             self.rate_warn_label.setText(
                 f"Attenzione: frequenza effettiva sensore ({effective_rate_hz:.2f} Hz) inferiore "
                 f"alla frequenza LUT richiesta ({req_hz:.2f} Hz, Ts={self.ts_spin.value():.2f} s). "
                 "Alcuni intervalli potranno risultare MISSING."
             )
-            self.rate_warn_label.setVisible(True)
-        else:
+            if not self.rate_warn_label.isVisible():
+                self.rate_warn_label.setVisible(True)
+        elif self.rate_warn_label.isVisible():
             self.rate_warn_label.setVisible(False)
+        return True

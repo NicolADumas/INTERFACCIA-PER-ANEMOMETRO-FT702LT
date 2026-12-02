@@ -77,6 +77,7 @@ from gui_python.gui.widgets.wind_compass import WindCompassWidget
 from gui_python.gui.widgets.wind_speed_plot import WindSpeedPlotWidget
 from gui_python.simulation.simulated_source import SimulatedDataSource
 from gui_python.simulation.wind_generator import SimulationScenario
+from gui_python.core.health_report import build_health_report, export_health_report_json
 from gui_python.storage.exporter import (
     ExportProfile,
     build_default_export_filename,
@@ -146,6 +147,18 @@ class MainWindow(QMainWindow):
             self._prefs.window_height,
         )
         self._last_display_notice: str = ""
+
+        # V1.2 P06 Global Zero-Work rendering state & telemetry counters
+        self._last_ui_revisions = None
+        self._last_ui_time_bucket: int = -1
+        self._last_ui_basis = None
+        self._last_lut_rev: int = -1
+        self._last_stats_rev: int = -1
+        self._last_diag_rev: int = -1
+        self._render_suspended_minimized: bool = False
+        self.gui_rendered_ticks: int = 0
+        self.gui_skipped_ticks: int = 0
+        self.gui_minimized_skipped_ticks: int = 0
 
         self._bridge = _UiSignalBridge(self)
         self._bridge.log_received.connect(self._on_log_message)
@@ -805,6 +818,11 @@ class MainWindow(QMainWindow):
         super().changeEvent(event)
         if event.type() == QEvent.Type.WindowStateChange:
             state = self.windowState()
+            is_min = bool(state & Qt.WindowState.WindowMinimized)
+            was_min = self._render_suspended_minimized
+            self._render_suspended_minimized = is_min
+            if is_min:
+                return
             if state & Qt.WindowState.WindowFullScreen:
                 self._window_mode = WindowMode.FULLSCREEN
                 self.connection_panel.set_fullscreen_active(True)
@@ -817,6 +835,9 @@ class MainWindow(QMainWindow):
                 self._pre_fullscreen_mode = WindowMode.WINDOWED
                 self.connection_panel.set_fullscreen_active(False)
             self._responsive.schedule_update()
+            if was_min:
+                # Immediately resync all visual panels after restore from minimized
+                self._refresh_ui(force=True)
 
     def _on_screen_changed(self, screen) -> None:
         self._responsive.apply_now(force=False, screen=screen, use_hysteresis=False)
@@ -904,6 +925,22 @@ class MainWindow(QMainWindow):
         self.statistics_panel.open_recordings_folder_requested.connect(self._open_recordings_dir)
 
         self.diagnostics_panel.send_command_requested.connect(self._send_diagnostic_cmd)
+        self.diagnostics_panel.export_report_requested.connect(self._export_diagnostic_report)
+        self.tabs.currentChanged.connect(self._on_lower_tab_changed)
+        self.statistics_panel.basis_combo.currentIndexChanged.connect(
+            lambda: self._refresh_ui(force=True)
+        )
+
+    def _on_lower_tab_changed(self, _index: int) -> None:
+        """Immediately synchronize newly activated lower tab (Zero-Work P06)."""
+        self._refresh_ui(force=True)
+
+    def _is_lower_panel_active(self, widget: QWidget) -> bool:
+        """Return False when widget sits on an inactive QTabWidget tab."""
+        idx = self.tabs.indexOf(widget)
+        if idx != -1:
+            return self.tabs.currentWidget() is widget
+        return True
 
     # ------------------------------------------------------------------
     # Actions & slots
@@ -1110,19 +1147,90 @@ class MainWindow(QMainWindow):
                 "Verificare che la sorgente sia connessa e che non sia in corso una registrazione.",
             )
 
+    def _export_diagnostic_report(self) -> None:
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        default_path = self._recordings_dir / f"ft702lt_diagnostic_report_{ts}.json"
+        chosen, _ = QFileDialog.getSaveFileName(
+            self,
+            "Esporta report diagnostico JSON",
+            str(default_path),
+            "JSON (*.json)",
+        )
+        if not chosen:
+            return
+        try:
+            report = build_health_report(
+                diagnostics=self._controller.get_diagnostics(),
+                counters=self._controller.get_session_counters(),
+                reconciliation=self._controller.get_reconciliation(),
+                fault_events=self._controller.get_fault_events(),
+                app_version=self._config.app_version,
+            )
+            out = export_health_report_json(report, Path(chosen))
+            QMessageBox.information(
+                self,
+                "Report diagnostico esportato",
+                f"Report diagnostico salvato in:\n{out}",
+            )
+        except Exception as exc:
+            QMessageBox.critical(
+                self,
+                "Errore esportazione report",
+                f"Impossibile esportare il report diagnostico:\n{exc}",
+            )
+
     # ------------------------------------------------------------------
     # Periodic GUI refresh (runs strictly on Qt main thread; zero layout/QSS churn)
     # ------------------------------------------------------------------
 
-    def _refresh_ui(self) -> None:
+    def _refresh_ui(self, force: bool = False) -> None:
+        # 0. Minimized window suspension (DAQ & storage continue uninterrupted in worker threads)
+        if not force and (self._render_suspended_minimized or self.isMinimized()):
+            self.gui_minimized_skipped_ticks += 1
+            self.gui_skipped_ticks += 1
+            now_bucket = int(time.monotonic())
+            if now_bucket != self._last_ui_time_bucket:
+                self._last_ui_time_bucket = now_bucket
+                self._controller.check_watchdog()
+            return
+
         state = self._controller.app_state
         conn_state = state.connection_state
+        sm = self._controller.session_manager
+        revs = self._controller.get_revisions()
+        basis = self.statistics_panel.selected_basis()
+
+        # When completely disconnected and not recording, no wall-clock tick is needed!
+        is_idle_disconnected = (
+            conn_state == ConnectionState.DISCONNECTED and not sm.is_recording
+        )
+        time_bucket = 0 if is_idle_disconnected else int(time.monotonic())
+
+        if (
+            not force
+            and revs == self._last_ui_revisions
+            and time_bucket == self._last_ui_time_bucket
+            and basis == self._last_ui_basis
+        ):
+            self.gui_skipped_ticks += 1
+            return
+
+        # Watchdog check at most once per second while active
+        if time_bucket != self._last_ui_time_bucket and not is_idle_disconnected:
+            self._controller.check_watchdog()
+
+        prev_revs = self._last_ui_revisions
+        self._last_ui_revisions = revs
+        self._last_ui_time_bucket = time_bucket
+        self._last_ui_basis = basis
+        self.gui_rendered_ticks += 1
+
         diag = self._controller.get_diagnostics()
         counters = self._controller.get_session_counters()
         last_sample = state.last_sample
         last_valid = state.last_valid_sample
 
-        # 1. Connection bar
+        # 1. Connection bar (internally state-key guarded)
         self.connection_panel.update_status(
             conn_state=conn_state,
             detail=state.connection_detail,
@@ -1130,10 +1238,10 @@ class MainWindow(QMainWindow):
             diag=diag,
         )
 
-        # 2. Live Plot
-        self.plot_widget.update_from_buffer(self._controller.live_buffer)
+        # 2. Live Plot (revision-gated + peak-preserving downsampling)
+        self.plot_widget.update_from_buffer(self._controller.live_buffer, force=force)
 
-        # 3. Compass (lock offset controls while recording)
+        # 3. Compass (lock offset controls while recording; internally state-key guarded)
         self.compass_widget.set_controls_locked(counters.state == SessionState.RECORDING)
         self.compass_widget.update_state(
             conn_state=conn_state,
@@ -1143,39 +1251,56 @@ class MainWindow(QMainWindow):
             last_valid_age_s=diag.last_valid_age_s,
         )
 
-        # 4. KPI Strip
+        # 4. KPI Strip (per-label guarded)
         self._update_kpi_strip(
             conn_state, last_sample, last_valid, diag.is_stale, diag.last_valid_age_s
         )
 
-        # 5. Measurement panel
+        # 5. Measurement panel (internally state-key guarded)
         self.measurement_panel.update_state(
             counters=counters,
             source_operational=self._controller.is_connected_and_operational(),
             effective_rate_hz=diag.effective_rate_hz,
         )
 
-        # 6. Lookup Table preview
-        sm = self._controller.session_manager
-        self.lookup_widget.update_preview(
-            sm.get_preview_rows(),
-            total_rows=counters.n_lookup_rows,
-            db_path=sm.current_db_path,
+        # 6. Lookup Table preview (ONLY when visible/active tab AND lut_rev/session changed)
+        lut_changed = force or prev_revs is None or (
+            revs.lut_rev != self._last_lut_rev
+            or revs.session_rev != prev_revs.session_rev
         )
+        if lut_changed and self._is_lower_panel_active(self.lookup_widget):
+            self._last_lut_rev = revs.lut_rev
+            self.lookup_widget.update_preview(
+                sm.get_preview_rows(),
+                total_rows=counters.n_lookup_rows,
+                db_path=sm.current_db_path,
+            )
 
-        # 7. Statistics & Export availability
-        basis = self.statistics_panel.selected_basis()
-        stats = self._controller.get_session_statistics(basis=basis)
-        self.statistics_panel.update_statistics(stats)
-        can_export = sm.current_db_path is not None and sm.current_db_path.exists()
-        self.statistics_panel.set_export_enabled(can_export)
+        # 7. Statistics & Export availability (check DB existence only when session_rev changes!)
+        session_changed = force or prev_revs is None or (revs.session_rev != prev_revs.session_rev)
+        if session_changed:
+            can_export = sm.current_db_path is not None and sm.current_db_path.exists()
+            self.statistics_panel.set_export_enabled(can_export)
 
-        # 8. Diagnostics
-        allow_diag_cmds = (
-            self._controller.is_connected_and_operational()
-            and counters.state != SessionState.RECORDING
+        stats_changed = session_changed or (revs.stats_rev != self._last_stats_rev)
+        if stats_changed and self._is_lower_panel_active(self.statistics_panel):
+            self._last_stats_rev = revs.stats_rev
+            stats = self._controller.get_session_statistics(basis=basis)
+            self.statistics_panel.update_statistics(stats)
+
+        # 8. Diagnostics (ONLY when visible/active tab)
+        diag_changed = force or prev_revs is None or (
+            revs.diagnostics_rev != self._last_diag_rev
+            or revs.connection_rev != prev_revs.connection_rev
+            or revs.session_rev != prev_revs.session_rev
         )
-        self.diagnostics_panel.update_diagnostics(diag, allow_commands=allow_diag_cmds)
+        if diag_changed and self._is_lower_panel_active(self.diagnostics_panel):
+            self._last_diag_rev = revs.diagnostics_rev
+            allow_diag_cmds = (
+                self._controller.is_connected_and_operational()
+                and counters.state != SessionState.RECORDING
+            )
+            self.diagnostics_panel.update_diagnostics(diag, allow_commands=allow_diag_cmds)
 
         # 9. Status Bar permanent labels (zero-work guard avoids redundant repaints)
         src_txt = "SIMULAZIONE" if state.source_type == DataSourceType.SIMULATION else "HARDWARE"

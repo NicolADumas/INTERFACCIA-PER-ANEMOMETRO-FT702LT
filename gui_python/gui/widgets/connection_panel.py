@@ -46,6 +46,7 @@ class ConnectionPanel(QGroupBox):
         self._ports: list[SerialPortInfo] = []
         self._last_rx_total = 0
         self._rx_blink = False
+        self._last_status_key: tuple = ()
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._build_ui()
         self.refresh_ports()
@@ -295,57 +296,6 @@ class ConnectionPanel(QGroupBox):
         source_type: DataSourceType,
         diag: DiagnosticsSnapshot,
     ) -> None:
-        label, color = CONNECTION_STATE_LABELS_IT.get(
-            conn_state, (conn_state.value, COLORS["muted"])
-        )
-        fg = (
-            "#FFFFFF"
-            if color in (COLORS["muted"], COLORS["err_red"], COLORS["accent_blue"])
-            else "#0B1220"
-        )
-        self.conn_badge.setText(label)
-        self.conn_badge.setStyleSheet(build_badge_style(color, fg))
-
-        is_active = conn_state not in (ConnectionState.DISCONNECTED, ConnectionState.ERROR)
-        self.connect_btn.setEnabled(not is_active)
-        self.stop_btn.setEnabled(is_active)
-        self.mode_combo.setEnabled(not is_active)
-        self.port_combo.setEnabled(not is_active)
-        self.refresh_btn.setEnabled(not is_active)
-        self.scenario_combo.setEnabled(not is_active)
-        self.sim_rate_spin.setEnabled(not is_active)
-        self.sim_seed_spin.setEnabled(not is_active)
-
-        self.sim_banner.setVisible(is_active and source_type == DataSourceType.SIMULATION)
-
-        if diag.is_stale and is_active:
-            self.sensor_comm_label.setText(
-                f"Sensore: DATO OBSOLETO ({diag.last_valid_age_s:.1f} s)"
-                if diag.last_valid_age_s is not None
-                else "Sensore: DATO OBSOLETO"
-            )
-            self.sensor_comm_label.setStyleSheet(
-                f"color: {COLORS['warn_amber']}; font-weight: 700;"
-            )
-        else:
-            self.sensor_comm_label.setText(f"Sensore: {detail}")
-            self.sensor_comm_label.setStyleSheet(f"color: {COLORS['text_secondary']};")
-
-        # Pulse RX indicator when new packets arrive
-        if diag.total_queries > self._last_rx_total:
-            self._last_rx_total = diag.total_queries
-            self._rx_blink = not self._rx_blink
-            rx_color = COLORS["ok_green"] if self._rx_blink else COLORS["accent_cyan"]
-            self.rx_led.setStyleSheet(f"color: {rx_color}; font-weight: 700;")
-        elif not is_active:
-            self._last_rx_total = 0
-            self.rx_led.setStyleSheet(f"color: {COLORS['muted']}; font-weight: 700;")
-
-        if is_active:
-            self.rate_label.setText(f"Frequenza reale: {diag.effective_rate_hz:.2f} Hz")
-        else:
-            self.rate_label.setText("Frequenza reale: — Hz")
-
         err_total = (
             diag.timeouts
             + diag.checksum_errors
@@ -354,6 +304,88 @@ class ConnectionPanel(QGroupBox):
             + diag.range_errors
             + diag.non_ascii_errors
         )
-        self.errors_label.setText(f"Errori: {err_total}")
+        status_key = (
+            conn_state,
+            detail,
+            source_type,
+            diag.is_stale,
+            round(diag.last_valid_age_s, 1) if (diag.is_stale and diag.last_valid_age_s is not None) else None,
+            diag.total_queries,
+            round(diag.effective_rate_hz, 2),
+            err_total,
+        )
+        if status_key == self._last_status_key:
+            return
+        self._last_status_key = status_key
+
+        label, color = CONNECTION_STATE_LABELS_IT.get(
+            conn_state, (conn_state.value, COLORS["muted"])
+        )
+        fg = (
+            "#FFFFFF"
+            if color in (COLORS["muted"], COLORS["err_red"], COLORS["accent_blue"])
+            else "#0B1220"
+        )
+        if self.conn_badge.text() != label:
+            self.conn_badge.setText(label)
+        badge_css = build_badge_style(color, fg)
+        if self.conn_badge.styleSheet() != badge_css:
+            self.conn_badge.setStyleSheet(badge_css)
+
+        is_active = conn_state not in (ConnectionState.DISCONNECTED, ConnectionState.ERROR)
+        if self.connect_btn.isEnabled() != (not is_active):
+            self.connect_btn.setEnabled(not is_active)
+            self.stop_btn.setEnabled(is_active)
+            self.mode_combo.setEnabled(not is_active)
+            self.port_combo.setEnabled(not is_active)
+            self.refresh_btn.setEnabled(not is_active)
+            self.scenario_combo.setEnabled(not is_active)
+            self.sim_rate_spin.setEnabled(not is_active)
+            self.sim_seed_spin.setEnabled(not is_active)
+
+        show_sim = is_active and source_type == DataSourceType.SIMULATION
+        if self.sim_banner.isVisible() != show_sim:
+            self.sim_banner.setVisible(show_sim)
+
+        if diag.is_stale and is_active:
+            comm_txt = (
+                f"Sensore: DATO OBSOLETO ({diag.last_valid_age_s:.1f} s)"
+                if diag.last_valid_age_s is not None
+                else "Sensore: DATO OBSOLETO"
+            )
+            comm_css = f"color: {COLORS['warn_amber']}; font-weight: 700;"
+        else:
+            comm_txt = f"Sensore: {detail}"
+            comm_css = f"color: {COLORS['text_secondary']};"
+        if self.sensor_comm_label.text() != comm_txt:
+            self.sensor_comm_label.setText(comm_txt)
+        if self.sensor_comm_label.styleSheet() != comm_css:
+            self.sensor_comm_label.setStyleSheet(comm_css)
+
+        # Pulse RX indicator when new packets arrive (text glyph toggle avoids per-packet QSS reparse!)
+        if diag.total_queries > self._last_rx_total:
+            self._last_rx_total = diag.total_queries
+            self._rx_blink = not self._rx_blink
+            rx_css = f"color: {COLORS['ok_green']}; font-weight: 700;"
+            if self.rx_led.styleSheet() != rx_css:
+                self.rx_led.setStyleSheet(rx_css)
+            self.rx_led.setText("● RX" if self._rx_blink else "◉ RX")
+        elif not is_active:
+            self._last_rx_total = 0
+            rx_css = f"color: {COLORS['muted']}; font-weight: 700;"
+            if self.rx_led.styleSheet() != rx_css:
+                self.rx_led.setStyleSheet(rx_css)
+            if self.rx_led.text() != "● RX":
+                self.rx_led.setText("● RX")
+
+        rate_txt = f"Frequenza reale: {diag.effective_rate_hz:.2f} Hz" if is_active else "Frequenza reale: — Hz"
+        if self.rate_label.text() != rate_txt:
+            self.rate_label.setText(rate_txt)
+
+        err_txt = f"Errori: {err_total}"
+        if self.errors_label.text() != err_txt:
+            self.errors_label.setText(err_txt)
         err_color = COLORS["err_red"] if err_total > 0 else COLORS["text_secondary"]
-        self.errors_label.setStyleSheet(f"color: {err_color}; font-weight: 600;")
+        err_css = f"color: {err_color}; font-weight: 600;"
+        if self.errors_label.styleSheet() != err_css:
+            self.errors_label.setStyleSheet(err_css)

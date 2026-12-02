@@ -175,11 +175,38 @@ class StatisticsPanel(QWidget):
         return StatisticsSource(str(self.basis_combo.currentData()))
 
     def set_export_enabled(self, enabled: bool) -> None:
-        self.export_std_btn.setEnabled(enabled)
-        self.export_it_btn.setEnabled(enabled)
-        self.export_bundle_btn.setEnabled(enabled)
+        flag = bool(enabled)
+        if getattr(self, "_last_export_enabled", None) == flag:
+            return
+        self._last_export_enabled = flag
+        self.export_std_btn.setEnabled(flag)
+        self.export_it_btn.setEnabled(flag)
+        self.export_bundle_btn.setEnabled(flag)
 
-    def update_statistics(self, stats: WindStatistics) -> None:
+    def update_statistics(self, stats: WindStatistics) -> bool:
+        key = (
+            stats.source_basis,
+            stats.n_total,
+            stats.n_valid,
+            stats.n_calm,
+            stats.n_direction_samples,
+            stats.last_valid_speed_mps,
+            stats.speed_mean_mps,
+            stats.speed_min_mps,
+            stats.speed_max_mps,
+            stats.speed_std_mps,
+            stats.mean_direction_deg,
+            stats.direction_resultant,
+            stats.circular_std_deg,
+            stats.direction_indeterminate,
+            stats.vector_mean_direction_deg,
+            stats.vector_mean_speed_mps,
+            stats.vector_direction_indeterminate,
+        )
+        if getattr(self, "_last_stats_key", None) == key:
+            return False
+        self._last_stats_key = key
+
         self.lbl_last_spd.setText(_fmt(stats.last_valid_speed_mps, 2, " m/s"))
         self.lbl_mean_spd.setText(_fmt(stats.speed_mean_mps, 2, " m/s"))
         self.lbl_min_spd.setText(_fmt(stats.speed_min_mps, 2, " m/s"))
@@ -217,3 +244,4 @@ class StatisticsPanel(QWidget):
             self.lbl_vec_spd.setText(_fmt(stats.vector_mean_speed_mps, 2, " m/s"))
 
         self.lbl_dir_n.setText(f"{stats.n_direction_samples} (calma: {stats.n_calm})")
+        return True

@@ -90,6 +90,10 @@ class WindSpeedPlotWidget(QGroupBox):
         self._last_t_now: float = 0.0
         self._last_visible_max_speed: Optional[float] = None
         self._out_of_scale_active: bool = False
+        self._max_points: int = 2000
+        self._last_render_key: Optional[tuple] = None
+        self.rendered_updates: int = 0
+        self.skipped_updates: int = 0
 
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setMinimumSize(460, 210)
@@ -128,6 +132,17 @@ class WindSpeedPlotWidget(QGroupBox):
     @property
     def is_out_of_scale(self) -> bool:
         return self._out_of_scale_active
+
+    @property
+    def max_points(self) -> int:
+        return self._max_points
+
+    def set_max_points(self, max_points: int) -> None:
+        self._max_points = max(200, int(max_points))
+        self._last_render_key = None
+
+    def invalidate_render_cache(self) -> None:
+        self._last_render_key = None
 
     @property
     def show_direction_plot(self) -> bool:
@@ -284,6 +299,7 @@ class WindSpeedPlotWidget(QGroupBox):
         if w not in TIME_WINDOWS_S:
             return False
         self._window_s = w
+        self._last_render_key = None
         idx = self.window_combo.findData(w)
         if idx >= 0 and self.window_combo.currentIndex() != idx:
             self.window_combo.blockSignals(True)
@@ -307,6 +323,7 @@ class WindSpeedPlotWidget(QGroupBox):
             return False
 
         self._manual_max_speed_mps = round(val, 2)
+        self._last_render_key = None
         self._syncing_scale_controls = True
         self.scale_spin.setValue(self._manual_max_speed_mps)
         self._sync_scale_preset_to_value(self._manual_max_speed_mps)
@@ -320,6 +337,7 @@ class WindSpeedPlotWidget(QGroupBox):
 
     def set_autoscale_y(self, enabled: bool) -> None:
         self._autoscale_y = bool(enabled)
+        self._last_render_key = None
         if self.autoscale_cb.isChecked() != self._autoscale_y:
             self.autoscale_cb.blockSignals(True)
             self.autoscale_cb.setChecked(self._autoscale_y)
@@ -344,6 +362,7 @@ class WindSpeedPlotWidget(QGroupBox):
 
     def set_show_direction_plot(self, show: bool) -> None:
         flag = bool(show)
+        self._last_render_key = None
         if self.show_dir_cb.isChecked() != flag:
             self.show_dir_cb.blockSignals(True)
             self.show_dir_cb.setChecked(flag)
@@ -364,6 +383,7 @@ class WindSpeedPlotWidget(QGroupBox):
     def return_to_live(self) -> None:
         """Restore live X-axis tracking and active Y-axis scale cleanly."""
         self._live_follow = True
+        self._last_render_key = None
         self.live_btn.setStyleSheet("")
         self._apply_live_x_range(self._last_t_now)
         if self._autoscale_y:
@@ -377,6 +397,7 @@ class WindSpeedPlotWidget(QGroupBox):
         self._last_visible_max_speed = None
         self._auto_shrink_counter = 0
         self._live_follow = True
+        self._last_render_key = None
         self.live_btn.setStyleSheet("")
         self.speed_curve.setData([], [])
         self.dir_curve.setData([], [])
@@ -391,10 +412,31 @@ class WindSpeedPlotWidget(QGroupBox):
     # Live update from AcquisitionBuffer
     # ------------------------------------------------------------------
 
-    def update_from_buffer(self, buffer: AcquisitionBuffer) -> None:
+    def update_from_buffer(self, buffer: AcquisitionBuffer, *, force: bool = False) -> bool:
+        dir_visible = self.dir_plot.isVisible()
+        render_key = (
+            id(buffer),
+            buffer.revision,
+            self._window_s,
+            self._live_follow,
+            self._manual_max_speed_mps,
+            self._autoscale_y,
+            dir_visible,
+            self._max_points,
+        )
+        if not force and render_key == self._last_render_key:
+            if self._autoscale_y and self._live_follow and self._auto_shrink_counter > 0:
+                self._update_autoscale_with_hysteresis(self._last_visible_max_speed)
+                return True
+            self.skipped_updates += 1
+            return False
+
         # Fetch full buffer during manual pan/zoom so user can inspect history inside ring buffer
         window = float(self._window_s) if self._live_follow else None
-        data: LivePlotData = buffer.get_plot_data(window_s=window)
+        data: LivePlotData = buffer.get_plot_data(window_s=window, max_points=self._max_points)
+
+        self._last_render_key = render_key
+        self.rendered_updates += 1
 
         if data.time_s.size == 0:
             self.speed_curve.setData([], [])
@@ -408,11 +450,11 @@ class WindSpeedPlotWidget(QGroupBox):
                 else:
                     self._apply_y_range(self._manual_max_speed_mps)
                     self._update_out_of_scale_indicator(None)
-            return
+            return True
 
         self.speed_curve.setData(data.time_s, data.speed_mps, connect="finite")
 
-        if self.dir_plot.isVisible():
+        if dir_visible:
             t_dir, d_dir = AcquisitionBuffer.break_direction_wraps(
                 data.time_s, data.direction_deg
             )
@@ -437,12 +479,14 @@ class WindSpeedPlotWidget(QGroupBox):
         if self._autoscale_y:
             if self._live_follow:
                 self._update_autoscale_with_hysteresis(vis_max)
-            self._out_of_scale_active = False
-            self.out_of_scale_label.setVisible(False)
+            if self._out_of_scale_active:
+                self._out_of_scale_active = False
+                self.out_of_scale_label.setVisible(False)
         else:
             if self._live_follow:
                 self._apply_y_range(self._manual_max_speed_mps)
             self._update_out_of_scale_indicator(vis_max)
+        return True
 
     # ------------------------------------------------------------------
     # Internal axis & hysteresis helpers
@@ -512,8 +556,9 @@ class WindSpeedPlotWidget(QGroupBox):
             and vis_max_speed is not None
             and vis_max_speed > self._manual_max_speed_mps
         )
-        self._out_of_scale_active = exceeded
-        self.out_of_scale_label.setVisible(exceeded)
+        if exceeded != self._out_of_scale_active:
+            self._out_of_scale_active = exceeded
+            self.out_of_scale_label.setVisible(exceeded)
 
     # ------------------------------------------------------------------
     # Qt Slots
@@ -522,6 +567,7 @@ class WindSpeedPlotWidget(QGroupBox):
     def _on_window_changed(self) -> None:
         w = int(self.window_combo.currentData())
         self._window_s = w
+        self._last_render_key = None
         if self._live_follow:
             self._apply_live_x_range(self._last_t_now)
         else:
@@ -563,6 +609,7 @@ class WindSpeedPlotWidget(QGroupBox):
         if self._programmatic_range_update:
             return
         self._live_follow = False
+        self._last_render_key = None
         self.live_btn.setStyleSheet(
             f"background-color: {COLORS['warn_amber']}; color: #0B1220; font-weight: 700;"
         )

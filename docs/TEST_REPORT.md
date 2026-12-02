@@ -109,3 +109,30 @@
   - `PERF-01..08`: cambio risoluzione/profilo/modalità durante acquisizione 5 Hz e registrazione attiva senza perdita campioni; stress 100 cambi consecutivi su Windows nativo (`30.83 ms` avg, `95.45 ms` max, `388 → 388` `QWidget`, `+62.74 KB` delta RAM `tracemalloc`, zero duplicazione segnali Qt).
 - **Knowledge Graph (`graphify update .`)**: `1250 nodi · 3608 archi · 53 community · 0 cicli di importazione` su 47 moduli Python.
 - **Report completo**: vedere `DISPLAY_SETTINGS_REPORT.md` nella root del repository. Accettazione estetica finale utente: **PENDING**.
+
+
+---
+
+## 7. V1.2 Professional Long-Running DAQ Architecture & Performance Hardening
+
+- **Suite completa**: **155 / 155 test PASS** (`QT_QPA_PLATFORM=offscreen`, Python `3.14.0`, PySide6 `6.12.1`):
+  - `132 / 132` test V1.0 + V1.1.A + V1.1.B + V1.1.C preservati senza regressioni.
+  - `23 / 23` nuovi test V1.2:
+    - `tests/test_v12_daq_concurrency.py` (6 test — P01/P02: anti-burst, duplicati vs valori costanti reali, jitter, queue HWM/overflow, 100 cicli start/stop senza thread leak, shutdown pulito in registrazione).
+    - `tests/test_v12_buffer_storage.py` (6 test — P03/P04: ring buffer NumPy O(1) con 1M inserimenti `<= 1.0 MB`, peak-preserving downsampling, wrap direzione vettoriale, `synchronous=FULL`, WAL checkpoint, backup online + `integrity_check`, export statistiche streaming O(1) `< 2.0 MB`, cancellazione con cleanup `.tmp`, storage planning).
+    - `tests/test_v12_rendering_zerowork.py` (6 test — P05/P06: plot skip su revisione invariata, cache `QPixmap` bussola statica + invalidazione, zero-work bussola, sync incrementale `LookupTableModel`, sospensione finestra minimizzata e tab nascoste con resync immediato).
+    - `tests/test_v12_reliability_health_campaigns.py` (5 test — P07/P08/P09/P10: `ReconnectManager` opt-in con backoff esponenziale e divieto simulazione, rate-limiting fault storm, watchdog, `HealthStatus` + export JSON atomico, `CampaignManager` multi-segmento con interruzioni/crash recovery/statistiche circolari aggregate/export, stress 100 Hz con riconciliazione esatta).
+- **Benchmark Comparativo 60 s (`v12_baseline.py`, V1.1 vs V1.2)**:
+  - Idle Disconnected: `17.18% → 1.67%` 1-core (`0.21%` totale, `-90.3%`).
+  - Minimized Idle: `19.68% → 1.09%` 1-core (`0.14%` totale, `-94.5%`).
+  - Simulation 5 Hz Live: `28.57% → 9.19%` 1-core (`1.15%` totale, `-67.8%`).
+  - Minimized Recording 5 Hz: `40.13% → 1.72%` 1-core (`0.21%` totale, `-95.7%`).
+  - Visible Recording 5 Hz: `43.81% → 27.89%` 1-core (`3.49%` totale, `-36.3%`).
+  - Peak `tracemalloc`: `15.51 MB → 5.79 MB` (`-62.6%`); Peak Working Set: `142.15 MB → 127.06 MB`; 0 leak handle/QWidget/thread.
+- **Short Real-Time Soak (`benchmarks/endurance_runner.py`, 30 s @ 10 Hz)**: `1.56%` 1-core (`0.20%` totale), `+0.01 MB` private memory, SQLite `integrity_check: ok`, riconciliazione esatta `300/300` campioni e `29/29` righe LUT.
+- **Knowledge Graph (`graphify update .`)**: `1582 nodi · 4785 archi · 82 community · 0 cicli di importazione` su 50 moduli Python.
+- **Attività esplicitamente `NOT RUN` / `BLOCKED`**:
+  - Hardware & Metrologia P11 (`HW-01..07`, `MET-01..05`): `BLOCKED` / `NOT RUN` (nessun FT702LT/Arduino collegato).
+  - Endurance reali 1h / 8h / 24h / 72h / 7d: `NOT RUN` (runner pronto in `benchmarks/endurance_runner.py`).
+  - Build `.exe` PyInstaller (`RELEASE-01..13`): `BLOCKED` (`PyInstaller` non installato in `.venv`; spec e batch pronti in `packaging/`).
+- **Report completi V1.2**: vedere `docs/v1.2/V1.2_FINAL_REPORT.md` e i report dedicati `P00`–`P12` in `docs/v1.2/`.

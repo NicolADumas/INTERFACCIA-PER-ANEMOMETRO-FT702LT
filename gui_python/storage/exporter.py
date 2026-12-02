@@ -8,15 +8,21 @@ from enum import Enum
 import json
 import os
 from pathlib import Path
+import threading
 from typing import Any, Iterable, Optional
 
+from gui_python.acquisition.raw_logger import RawLogger
 from gui_python.analysis.wind_statistics import (
     WindStatistics,
     compute_wind_statistics_from_lookup,
     compute_wind_statistics_from_samples,
 )
-from gui_python.core.models import LookupRow, SessionMetadata, WindSample
+from gui_python.core.models import LookupRow, QualityCode, SessionMetadata, StatisticsSource, WindSample
 from gui_python.storage.session_storage import SessionStorage
+
+
+class ExportCancelledError(RuntimeError):
+    """Raised when a streaming export is cancelled cleanly via cancel_event (P04.6)."""
 
 
 class ExportProfile(str, Enum):
@@ -131,6 +137,8 @@ def _atomic_write_csv(
     headers: Iterable[str],
     rows_iter: Iterable[list[Any]],
     profile: ExportProfile,
+    *,
+    cancel_event: Optional[threading.Event] = None,
 ) -> Path:
     dest_path = Path(dest_path)
     dest_path.parent.mkdir(parents=True, exist_ok=True)
@@ -141,8 +149,12 @@ def _atomic_write_csv(
         with tmp_path.open("w", encoding=encoding, newline="") as fh:
             writer = csv.writer(fh, delimiter=delimiter)
             writer.writerow(list(headers))
-            for row in rows_iter:
+            for idx, row in enumerate(rows_iter):
+                if cancel_event is not None and (idx & 0xFF) == 0 and cancel_event.is_set():
+                    raise ExportCancelledError("Esportazione CSV annullata dall'utente.")
                 writer.writerow([_format_cell(v, decimal_sep) for v in row])
+            if cancel_event is not None and cancel_event.is_set():
+                raise ExportCancelledError("Esportazione CSV annullata dall'utente.")
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp_path, dest_path)
@@ -180,8 +192,10 @@ def export_lookup_csv(
     db_path: Path,
     dest_path: Path,
     profile: ExportProfile = ExportProfile.STANDARD,
+    *,
+    cancel_event: Optional[threading.Event] = None,
 ) -> Path:
-    """Export complete Lookup Table from authoritative SQLite database atomically."""
+    """Export complete Lookup Table from authoritative SQLite database atomically (streaming)."""
 
     def row_gen() -> Iterable[list[Any]]:
         for r in SessionStorage.iter_lookup_rows(db_path):
@@ -212,7 +226,9 @@ def export_lookup_csv(
                 r.source.value,
             ]
 
-    return _atomic_write_csv(dest_path, LOOKUP_CSV_COLUMNS, row_gen(), profile)
+    return _atomic_write_csv(
+        dest_path, LOOKUP_CSV_COLUMNS, row_gen(), profile, cancel_event=cancel_event
+    )
 
 
 def export_raw_csv(
@@ -220,8 +236,10 @@ def export_raw_csv(
     session_id: str,
     dest_path: Path,
     profile: ExportProfile = ExportProfile.STANDARD,
+    *,
+    cancel_event: Optional[threading.Event] = None,
 ) -> Path:
-    """Export complete raw samples table from SQLite atomically."""
+    """Export complete raw samples table from SQLite atomically (streaming)."""
 
     def row_gen() -> Iterable[list[Any]]:
         for s in SessionStorage.iter_raw_samples(db_path):
@@ -243,11 +261,65 @@ def export_raw_csv(
                 s.source.value,
             ]
 
-    return _atomic_write_csv(dest_path, RAW_CSV_COLUMNS, row_gen(), profile)
+    return _atomic_write_csv(
+        dest_path, RAW_CSV_COLUMNS, row_gen(), profile, cancel_event=cancel_event
+    )
 
 
 def export_metadata_json(metadata: SessionMetadata, dest_path: Path) -> Path:
     return _atomic_write_json(dest_path, metadata.to_dict())
+
+
+def _compute_streaming_statistics_from_db(db_path: Path) -> tuple[WindStatistics, WindStatistics]:
+    """O(1)-RAM Welford + circular statistics over SQLite tables (never materializes full lists)."""
+    raw_acc = RawLogger(enabled=True)
+    for sample in SessionStorage.iter_raw_samples(db_path):
+        raw_acc.record(sample)
+    raw_stats = raw_acc.get_statistics()
+
+    lut_acc = RawLogger(enabled=True)
+    for r in SessionStorage.iter_lookup_rows(db_path):
+        lut_acc.record(
+            WindSample(
+                sequence_id=r.sample_index,
+                connection_id="lut",
+                arduino_ms=r.arduino_ms,
+                arduino_unwrapped_ms=r.arduino_ms,
+                received_monotonic_ns=0,
+                received_timestamp_utc=r.timestamp_utc,
+                wind_speed_mps=r.wind_speed_mps,
+                wind_dir_raw_deg=int(round(r.wind_dir_raw_deg)) if r.wind_dir_raw_deg is not None else None,
+                wind_dir_corrected_deg=r.wind_dir_corrected_deg,
+                sensor_status=r.sensor_status or "",
+                checksum_ok=r.checksum_ok,
+                is_valid=r.is_valid,
+                quality_code=r.quality_code,
+                source=r.source,
+            )
+        )
+    s_lut = lut_acc.get_statistics()
+    lut_stats = WindStatistics(
+        source_basis=StatisticsSource.LOOKUP_TABLE,
+        n_total=s_lut.n_total,
+        n_valid=s_lut.n_valid,
+        n_invalid=s_lut.n_invalid,
+        n_calm=s_lut.n_calm,
+        valid_percent=s_lut.valid_percent,
+        last_valid_speed_mps=s_lut.last_valid_speed_mps,
+        speed_mean_mps=s_lut.speed_mean_mps,
+        speed_min_mps=s_lut.speed_min_mps,
+        speed_max_mps=s_lut.speed_max_mps,
+        speed_std_mps=s_lut.speed_std_mps,
+        n_direction_samples=s_lut.n_direction_samples,
+        mean_direction_deg=s_lut.mean_direction_deg,
+        direction_resultant=s_lut.direction_resultant,
+        circular_std_deg=s_lut.circular_std_deg,
+        direction_indeterminate=s_lut.direction_indeterminate,
+        vector_mean_direction_deg=s_lut.vector_mean_direction_deg,
+        vector_mean_speed_mps=s_lut.vector_mean_speed_mps,
+        vector_direction_indeterminate=s_lut.vector_direction_indeterminate,
+    )
+    return raw_stats, lut_stats
 
 
 def export_statistics_summary(
@@ -255,13 +327,8 @@ def export_statistics_summary(
     metadata: SessionMetadata,
     dest_path: Path,
 ) -> Path:
-    """Export experimental statistics computed on both RAW_VALID and LOOKUP_TABLE bases."""
-    raw_stats: WindStatistics = compute_wind_statistics_from_samples(
-        SessionStorage.iter_raw_samples(db_path)
-    )
-    lut_stats: WindStatistics = compute_wind_statistics_from_lookup(
-        SessionStorage.iter_lookup_rows(db_path)
-    )
+    """Export experimental statistics computed in O(1) RAM on RAW_VALID and LOOKUP_TABLE bases."""
+    raw_stats, lut_stats = _compute_streaming_statistics_from_db(db_path)
     payload = {
         "session_id": metadata.session_id,
         "source": metadata.source.value,
@@ -284,6 +351,8 @@ def export_full_session_bundle(
     metadata: SessionMetadata,
     output_dir: Path,
     profile: ExportProfile = ExportProfile.STANDARD,
+    *,
+    cancel_event: Optional[threading.Event] = None,
 ) -> ExportBundleResult:
     """Export LUT CSV, Raw CSV (if available), metadata JSON, and statistics JSON."""
     output_dir = Path(output_dir)
@@ -294,12 +363,18 @@ def export_full_session_bundle(
     meta_name = build_default_export_filename(metadata, suffix="META", ext="json")
     stats_name = build_default_export_filename(metadata, suffix="STATS", ext="json")
 
-    lut_path = export_lookup_csv(db_path, output_dir / lut_name, profile=profile)
+    lut_path = export_lookup_csv(
+        db_path, output_dir / lut_name, profile=profile, cancel_event=cancel_event
+    )
     raw_cnt, _ = SessionStorage.count_rows(db_path)
     raw_path: Optional[Path] = None
     if raw_cnt > 0:
         raw_path = export_raw_csv(
-            db_path, metadata.session_id, output_dir / raw_name, profile=profile
+            db_path,
+            metadata.session_id,
+            output_dir / raw_name,
+            profile=profile,
+            cancel_event=cancel_event,
         )
     meta_path = export_metadata_json(metadata, output_dir / meta_name)
     stats_path = export_statistics_summary(db_path, metadata, output_dir / stats_name)

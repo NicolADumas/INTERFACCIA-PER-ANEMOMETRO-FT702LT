@@ -73,6 +73,8 @@ class SimulatedDataSource(DataSource):
         self._fault_gen = FaultGenerator(scenario=scenario, seed=seed)
         self._unwrapper = ArduinoMillisUnwrapper()
         self._seq_id = 0
+        self._missed_deadlines = 0
+        self._total_attempts = 0
 
     @property
     def source_type(self) -> DataSourceType:
@@ -94,6 +96,14 @@ class SimulatedDataSource(DataSource):
     def seed(self) -> int:
         return self._seed
 
+    @property
+    def missed_deadlines(self) -> int:
+        return self._missed_deadlines
+
+    @property
+    def total_attempts(self) -> int:
+        return self._total_attempts
+
     def set_direction_offset(self, offset_deg: float) -> None:
         with self._offset_lock:
             self._direction_offset_deg = float(offset_deg) % 360.0
@@ -106,6 +116,8 @@ class SimulatedDataSource(DataSource):
             return
         self._stop_event.clear()
         self._seq_id = 0
+        self._missed_deadlines = 0
+        self._total_attempts = 0
         self._wind_gen.reset()
         self._unwrapper.reset()
         self._thread = threading.Thread(
@@ -230,11 +242,23 @@ class SimulatedDataSource(DataSource):
 
         while not self._stop_event.is_set():
             target_wall = start_wall + step * period_s
-            remaining = target_wall - time.monotonic()
+            now_wall = time.monotonic()
+            remaining = target_wall - now_wall
             if remaining > 0:
                 if self._stop_event.wait(timeout=remaining):
                     break
+            elif (-remaining) >= period_s:
+                # P01.3 anti-burst policy: skip expired deadlines rather than firing catch-up bursts
+                skipped = int((-remaining) // period_s)
+                if skipped > 0:
+                    self._missed_deadlines += skipped
+                    step += skipped
+                    target_wall = start_wall + step * period_s
+                    rem2 = target_wall - time.monotonic()
+                    if rem2 > 0 and self._stop_event.wait(timeout=rem2):
+                        break
 
+            self._total_attempts += 1
             elapsed_s = step * period_s
             arduino_ms = (arduino_ms_base + int(round((step - reset_step_origin) * period_s * 1000.0))) & 0xFFFFFFFF
             wind = self._wind_gen.next_state(step, elapsed_s)

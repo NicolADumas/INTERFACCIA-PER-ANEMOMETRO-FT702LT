@@ -64,6 +64,73 @@ class StatisticsSource(str, Enum):
     LOOKUP_TABLE = "LOOKUP_TABLE"
 
 
+class HealthStatus(str, Enum):
+    """Operational system health classification (P08)."""
+
+    OFFLINE = "OFFLINE"
+    HEALTHY = "HEALTHY"
+    DEGRADED = "DEGRADED"
+    CRITICAL = "CRITICAL"
+
+
+class FaultSeverity(str, Enum):
+    """Centralized fault severity classification (P07)."""
+
+    INFO = "INFO"
+    WARNING = "WARNING"
+    RECOVERABLE = "RECOVERABLE"
+    CRITICAL = "CRITICAL"
+    OPERATOR_ACTION = "OPERATOR_ACTION"
+
+
+@dataclass(frozen=True)
+class FaultEvent:
+    """Structured fault/anomaly record with traceability metadata (P07)."""
+
+    code: str
+    origin: str
+    timestamp_utc: str
+    monotonic_ns: int
+    description: str
+    severity: FaultSeverity
+    context: str = ""
+    session_id: Optional[str] = None
+    segment_id: Optional[str] = None
+    recovery_status: str = "NONE"
+
+
+@dataclass(frozen=True)
+class DataReconciliationSnapshot:
+    """Mutually-exclusive count reconciliation across the acquisition-to-storage pipeline (P10.7)."""
+
+    total_attempts: int = 0
+    responses_received: int = 0
+    valid_samples: int = 0
+    invalid_samples: int = 0
+    duplicate_samples: int = 0
+    missed_deadlines: int = 0
+    dropped_sample_queue: int = 0
+    dropped_storage_queue: int = 0
+    raw_enqueued_storage: int = 0
+    raw_committed_storage: int = 0
+    lut_rows_generated: int = 0
+    lut_rows_committed: int = 0
+    interruptions_count: int = 0
+
+
+@dataclass(frozen=True)
+class RevisionSnapshot:
+    """Independent domain revision counters for Zero-Work selective GUI updates (P06)."""
+
+    acquisition_rev: int = 0
+    buffer_rev: int = 0
+    connection_rev: int = 0
+    session_rev: int = 0
+    lut_rev: int = 0
+    stats_rev: int = 0
+    diagnostics_rev: int = 0
+
+
 @dataclass(frozen=True)
 class WindSample:
     """Immutable raw/validated wind sample received from hardware or simulation."""
@@ -82,6 +149,8 @@ class WindSample:
     is_valid: bool
     quality_code: QualityCode
     source: DataSourceType
+    attempt_id: Optional[int] = None
+    segment_id: Optional[str] = None
 
     @property
     def is_calm(self) -> bool:
@@ -228,3 +297,19 @@ class DiagnosticsSnapshot:
     timing_overruns: int = 0
     is_stale: bool = False
     last_valid_age_s: Optional[float] = None
+    # V1.2 extended DAQ / Storage / Health observability metrics (P01, P02, P04, P08)
+    missed_deadlines: int = 0
+    duplicate_samples: int = 0
+    jitter_ms_avg: float = 0.0
+    jitter_ms_max: float = 0.0
+    sample_queue_hwm: int = 0
+    storage_queue_hwm: int = 0
+    storage_rows_enqueued: int = 0
+    storage_rows_committed: int = 0
+    storage_last_commit_ms: float = 0.0
+    storage_wal_bytes: int = 0
+    storage_db_bytes: int = 0
+    health_status: HealthStatus = HealthStatus.OFFLINE
+    watchdog_ok: bool = True
+    interruptions_count: int = 0
+    disk_free_mb: Optional[float] = None

@@ -17,19 +17,31 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from gui_python.core.models import DiagnosticsSnapshot
+from gui_python.core.models import DiagnosticsSnapshot, HealthStatus
 from gui_python.gui.design_system import DesignTokens
-from gui_python.gui.theme import COLORS
+from gui_python.gui.theme import COLORS, build_badge_style
+
+
+HEALTH_BADGE_MAP: dict[HealthStatus, tuple[str, str, str]] = {
+    HealthStatus.OFFLINE: ("OFFLINE", COLORS["muted"], "#FFFFFF"),
+    HealthStatus.HEALTHY: ("HEALTHY", COLORS["ok_green"], "#0B1220"),
+    HealthStatus.DEGRADED: ("DEGRADED", COLORS["warn_amber"], "#0B1220"),
+    HealthStatus.CRITICAL: ("CRITICAL", COLORS["err_red"], "#FFFFFF"),
+}
 
 
 class DiagnosticsPanel(QWidget):
     """Diagnostics tab displaying communication counters, queue fill, read-only probes, and log."""
 
     send_command_requested = Signal(str)
+    export_report_requested = Signal()
 
     def __init__(self, max_log_lines: int = 500, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._max_log_lines = max(100, int(max_log_lines))
+        self._last_diag_key: tuple | None = None
+        self.rendered_updates: int = 0
+        self.skipped_updates: int = 0
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -75,7 +87,18 @@ class DiagnosticsPanel(QWidget):
         self.lbl_q_storage = self._add_field(grid, 3, 2, "Coda storage:")
         self.lbl_last_msg = self._add_field(grid, 3, 4, "Ultimo messaggio:", span=3)
 
-        self.lbl_last_err = self._add_field(grid, 4, 0, "Ultimo errore:", span=7)
+        self.lbl_health = self._add_field(grid, 4, 0, "Stato salute:")
+        self.lbl_health.setText("OFFLINE")
+        self.lbl_health.setStyleSheet(build_badge_style(COLORS["muted"], "#FFFFFF"))
+        self.lbl_jitter = self._add_field(grid, 4, 2, "Jitter (avg/max):")
+        self.lbl_deadlines_dup = self._add_field(grid, 4, 4, "Scadenze / Dup.:")
+        self.lbl_disk_free = self._add_field(grid, 4, 6, "Disco libero:")
+
+        self.lbl_q_hwm = self._add_field(grid, 5, 0, "Picco coda (HWM):")
+        self.lbl_wal = self._add_field(grid, 5, 2, "Commit / WAL:", span=3)
+        self.lbl_faults = self._add_field(grid, 5, 6, "Interruzioni:")
+
+        self.lbl_last_err = self._add_field(grid, 6, 0, "Ultimo errore:", span=7)
         top_lay.addWidget(top_box)
 
         # Read-only diagnostic actions (blocked while recording)
@@ -103,6 +126,15 @@ class DiagnosticsPanel(QWidget):
         cmd_row.addWidget(self.probe_baud_btn)
 
         cmd_row.addStretch(1)
+
+        self.export_report_btn = QPushButton("Esporta report diagnostico")
+        self.export_report_btn.setObjectName("SecondaryBtn")
+        self.export_report_btn.setToolTip(
+            "Esporta uno snapshot JSON completo dello stato salute, metriche DAQ, "
+            "storage, riconciliazione ed eventi di guasto recenti."
+        )
+        self.export_report_btn.clicked.connect(self.export_report_requested.emit)
+        cmd_row.addWidget(self.export_report_btn)
 
         self.clear_log_btn = QPushButton("Pulisci log")
         self.clear_log_btn.setObjectName("SecondaryBtn")
@@ -163,7 +195,13 @@ class DiagnosticsPanel(QWidget):
             m = max(4, tokens.panel_padding - 4)
             lay.setContentsMargins(m, m, m, m)
             lay.setSpacing(max(4, tokens.widget_spacing - 2))
-        for btn in (self.ping_btn, self.info_btn, self.probe_baud_btn, self.clear_log_btn):
+        for btn in (
+            self.ping_btn,
+            self.info_btn,
+            self.probe_baud_btn,
+            self.export_report_btn,
+            self.clear_log_btn,
+        ):
             btn.setMinimumHeight(tokens.button_min_height)
 
     def append_log(self, text: str) -> None:
@@ -174,7 +212,46 @@ class DiagnosticsPanel(QWidget):
         diag: DiagnosticsSnapshot,
         *,
         allow_commands: bool,
-    ) -> None:
+    ) -> bool:
+        total_drops = diag.dropped_samples + diag.dropped_storage_items
+        diag_key = (
+            diag.total_queries,
+            diag.valid_responses,
+            diag.timeouts,
+            diag.checksum_errors,
+            diag.frame_errors,
+            diag.sensor_errors,
+            diag.range_errors,
+            diag.arduino_resets,
+            round(diag.effective_rate_hz, 2),
+            diag.arduino_state,
+            diag.storage_state,
+            total_drops,
+            diag.sample_queue_size,
+            diag.sample_queue_maxsize,
+            diag.storage_queue_size,
+            diag.storage_queue_maxsize,
+            diag.last_raw_message,
+            diag.last_error_message,
+            diag.health_status,
+            round(diag.jitter_ms_avg, 1),
+            round(diag.jitter_ms_max, 1),
+            diag.missed_deadlines,
+            diag.duplicate_samples,
+            diag.sample_queue_hwm,
+            diag.storage_rows_committed,
+            diag.storage_wal_bytes // 1024,
+            round(diag.storage_last_commit_ms, 1),
+            None if diag.disk_free_mb is None else round(diag.disk_free_mb, 0),
+            diag.interruptions_count,
+            bool(allow_commands),
+        )
+        if diag_key == self._last_diag_key:
+            self.skipped_updates += 1
+            return False
+        self._last_diag_key = diag_key
+        self.rendered_updates += 1
+
         self.lbl_queries.setText(str(diag.total_queries))
         self.lbl_valid.setText(str(diag.valid_responses))
         self.lbl_timeouts.setText(str(diag.timeouts))
@@ -187,17 +264,42 @@ class DiagnosticsPanel(QWidget):
         self.lbl_arduino.setText(diag.arduino_state)
         self.lbl_storage.setText(diag.storage_state)
 
-        total_drops = diag.dropped_samples + diag.dropped_storage_items
         self.lbl_drops.setText(str(total_drops))
-        self.lbl_drops.setStyleSheet(
+        drop_style = (
             f"font-weight: 700; color: {COLORS['err_red'] if total_drops > 0 else COLORS['ok_green']};"
         )
+        if self.lbl_drops.styleSheet() != drop_style:
+            self.lbl_drops.setStyleSheet(drop_style)
 
         self.lbl_q_sample.setText(f"{diag.sample_queue_size} / {diag.sample_queue_maxsize}")
         self.lbl_q_storage.setText(f"{diag.storage_queue_size} / {diag.storage_queue_maxsize}")
         self.lbl_last_msg.setText(diag.last_raw_message or "—")
+
+        h_txt, h_bg, h_fg = HEALTH_BADGE_MAP.get(
+            diag.health_status, (diag.health_status.value, COLORS["muted"], "#FFFFFF")
+        )
+        h_style = build_badge_style(h_bg, h_fg)
+        if self.lbl_health.text() != h_txt:
+            self.lbl_health.setText(h_txt)
+        if self.lbl_health.styleSheet() != h_style:
+            self.lbl_health.setStyleSheet(h_style)
+
+        self.lbl_jitter.setText(f"{diag.jitter_ms_avg:.1f} / {diag.jitter_ms_max:.1f} ms")
+        self.lbl_deadlines_dup.setText(f"{diag.missed_deadlines} / {diag.duplicate_samples}")
+        self.lbl_disk_free.setText(
+            f"{diag.disk_free_mb:.0f} MB" if diag.disk_free_mb is not None else "—"
+        )
+        self.lbl_q_hwm.setText(f"{diag.sample_queue_hwm} / {diag.sample_queue_maxsize}")
+        wal_mb = diag.storage_wal_bytes / (1024.0 * 1024.0)
+        self.lbl_wal.setText(
+            f"{diag.storage_rows_committed} righe • WAL {wal_mb:.2f} MB "
+            f"({diag.storage_last_commit_ms:.1f} ms)"
+        )
+        self.lbl_faults.setText(str(diag.interruptions_count))
         self.lbl_last_err.setText(diag.last_error_message or "Nessuno")
 
-        self.ping_btn.setEnabled(allow_commands)
-        self.info_btn.setEnabled(allow_commands)
-        self.probe_baud_btn.setEnabled(allow_commands)
+        if self.ping_btn.isEnabled() != allow_commands:
+            self.ping_btn.setEnabled(allow_commands)
+            self.info_btn.setEnabled(allow_commands)
+            self.probe_baud_btn.setEnabled(allow_commands)
+        return True

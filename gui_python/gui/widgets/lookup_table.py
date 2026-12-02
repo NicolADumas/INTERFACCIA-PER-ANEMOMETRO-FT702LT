@@ -149,6 +149,62 @@ class LookupTableModel(QAbstractTableModel):
         self._rows = list(rows)
         self.endResetModel()
 
+    def sync_live_rows(self, rows: list[LookupRow]) -> bool:
+        """Incrementally append new live rows without resetting the entire model (P05.4)."""
+        new_len = len(rows)
+        old_len = len(self._rows)
+        if new_len == 0:
+            if old_len > 0:
+                self.clear()
+                return True
+            return False
+        if old_len == 0:
+            self.beginInsertRows(QModelIndex(), 0, new_len - 1)
+            self._rows = list(rows)
+            self.endInsertRows()
+            return True
+
+        # Zero-Work no-op when slice boundaries are identical
+        if (
+            new_len == old_len
+            and self._rows[0].sample_index == rows[0].sample_index
+            and self._rows[-1].sample_index == rows[-1].sample_index
+            and self._rows[0].session_id == rows[0].session_id
+        ):
+            return False
+
+        # Fast-path: pure append to tail (same first sample_index, new tail rows)
+        if (
+            new_len > old_len
+            and self._rows[0].sample_index == rows[0].sample_index
+            and self._rows[-1].sample_index == rows[old_len - 1].sample_index
+        ):
+            self.beginInsertRows(QModelIndex(), old_len, new_len - 1)
+            self._rows.extend(rows[old_len:])
+            self.endInsertRows()
+            return True
+
+        # Sliding-window fast-path: tail advanced by k rows while head dropped k rows
+        last_old_idx = self._rows[-1].sample_index
+        if rows[-1].sample_index > last_old_idx and rows[0].sample_index > self._rows[0].sample_index:
+            # Find overlap point
+            drop_n = 0
+            while drop_n < old_len and self._rows[drop_n].sample_index < rows[0].sample_index:
+                drop_n += 1
+            if 0 < drop_n < old_len and self._rows[drop_n].sample_index == rows[0].sample_index:
+                self.beginRemoveRows(QModelIndex(), 0, drop_n - 1)
+                del self._rows[:drop_n]
+                self.endRemoveRows()
+                cur_len = len(self._rows)
+                if new_len > cur_len:
+                    self.beginInsertRows(QModelIndex(), cur_len, new_len - 1)
+                    self._rows.extend(rows[cur_len:])
+                    self.endInsertRows()
+                return True
+
+        self.set_rows(rows)
+        return True
+
     def clear(self) -> None:
         self.beginResetModel()
         self._rows.clear()
@@ -260,7 +316,7 @@ class LookupTableWidget(QWidget):
             return
 
         self._last_rendered_count = total_rows
-        self.model.set_rows(preview_rows)
+        self.model.sync_live_rows(preview_rows)
 
         shown = len(preview_rows)
         if total_rows == 0:

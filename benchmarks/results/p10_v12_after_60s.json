@@ -1,0 +1,166 @@
+{
+  "label": "V1.2_HARDENED_60S",
+  "timestamp_utc": "2026-12-02T16:54:00.995321+00:00",
+  "git_commit": "519c22c3a235e8fa2274a809a36ff576235ca011",
+  "environment": {
+    "os": "Windows-11-10.0.26300-SP0",
+    "machine": "AMD64",
+    "processor": "Intel64 Family 6 Model 140 Stepping 1, GenuineIntel",
+    "logical_cpus": 8,
+    "python": "3.14.0",
+    "pyside6": "6.12.1",
+    "pyqtgraph": "0.14.0",
+    "numpy": "2.5.5",
+    "pyserial": "3.5",
+    "sqlite": "3.50.4",
+    "qpa_platform": "offscreen",
+    "window_size_dip": "1920x1080",
+    "sim_rate_hz": 5.0,
+    "lut_period_s": 1.0
+  },
+  "protocol": {
+    "warmup_s": 2.0,
+    "idle_duration_s": 60.0,
+    "sim_5hz_duration_s": 60.0,
+    "recording_duration_s": 20.0,
+    "minimized_duration_s": 10.0,
+    "export_rows": 10000
+  },
+  "startup": {
+    "startup_ms": 860.39,
+    "qwidgets_initial": 351,
+    "os_metrics": {
+      "threads": 2,
+      "working_set_mb": 118.08,
+      "peak_working_set_mb": 118.08,
+      "private_memory_mb": 307.89,
+      "os_handles": 265,
+      "gdi_objects": 0,
+      "user_objects": 4
+    },
+    "tracemalloc_mb": 0.778
+  },
+  "idle_disconnected": {
+    "wall_s": 60.01,
+    "process_cpu_s": 1.062,
+    "cpu_pct_single_core": 1.77,
+    "cpu_pct_total_system": 0.22,
+    "os_metrics": {
+      "threads": 2,
+      "working_set_mb": 118.05,
+      "peak_working_set_mb": 118.11,
+      "private_memory_mb": 307.78,
+      "os_handles": 263,
+      "gdi_objects": 0,
+      "user_objects": 4
+    },
+    "tracemalloc_cur_mb": 0.78,
+    "tracemalloc_peak_mb": 0.781
+  },
+  "minimized_idle": {
+    "wall_s": 10.01,
+    "process_cpu_s": 0.141,
+    "cpu_pct_single_core": 1.4,
+    "cpu_pct_total_system": 0.18
+  },
+  "simulation_5hz_live": {
+    "wall_s": 60.001,
+    "process_cpu_s": 5.953,
+    "cpu_pct_single_core": 9.92,
+    "cpu_pct_total_system": 1.24,
+    "effective_rate_hz": 5.0,
+    "total_queries": 309,
+    "valid_responses": 309,
+    "dropped_samples": 0,
+    "jitter_from_200ms_ms": {
+      "mean": 6.619,
+      "median": 7.347,
+      "p95": 12.695,
+      "p99": 15.171,
+      "max": 16.358
+    },
+    "gui_refresh_latency_ms": {
+      "mean": 2.018,
+      "median": 0.225,
+      "p95": 5.207,
+      "p99": 6.856,
+      "max": 13.734
+    },
+    "os_metrics": {
+      "threads": 3,
+      "working_set_mb": 101.46,
+      "peak_working_set_mb": 119.39,
+      "private_memory_mb": 308.95,
+      "os_handles": 257,
+      "gdi_objects": 0,
+      "user_objects": 3
+    },
+    "tracemalloc_cur_mb": 0.875
+  },
+  "recording_5hz_ts1s": {
+    "wall_s": 20.0,
+    "process_cpu_s": 5.781,
+    "cpu_pct_single_core": 28.91,
+    "cpu_pct_total_system": 3.61,
+    "minimized_recording": {
+      "wall_s": 10.008,
+      "process_cpu_s": 0.312,
+      "cpu_pct_single_core": 3.12,
+      "cpu_pct_total_system": 0.39
+    },
+    "n_raw_samples": 100,
+    "n_lookup_rows": 20,
+    "db_kb_active": 52.0,
+    "wal_kb_active": 559.29,
+    "db_kb_post_close": 96.0,
+    "wal_kb_post_close": 0.0,
+    "os_metrics": {
+      "threads": 3,
+      "working_set_mb": 81.02,
+      "peak_working_set_mb": 119.39,
+      "private_memory_mb": 309.82,
+      "os_handles": 257,
+      "gdi_objects": 0,
+      "user_objects": 4
+    }
+  },
+  "resize_stress": {
+    "same_profile_ms": {
+      "mean": 168.251,
+      "median": 163.03,
+      "p95": 165.762,
+      "p99": 165.762,
+      "max": 214.768
+    },
+    "cross_profile_ms": {
+      "mean": 466.581,
+      "median": 409.049,
+      "p95": 558.666,
+      "p99": 558.666,
+      "max": 805.763
+    },
+    "qwidgets_final": 351
+  },
+  "storage_and_export": {
+    "rows": 10000,
+    "sqlite_write_s": 2.118,
+    "sqlite_write_rows_per_s": 4722.0,
+    "sqlite_db_kb": 2184.0,
+    "csv_export_s": 2.4,
+    "csv_export_rows_per_s": 4166.2,
+    "csv_size_kb": 1469.52
+  },
+  "final_os_metrics": {
+    "threads": 2,
+    "working_set_mb": 122.1,
+    "peak_working_set_mb": 129.03,
+    "private_memory_mb": 317.64,
+    "os_handles": 257,
+    "gdi_objects": 0,
+    "user_objects": 6
+  },
+  "final_tracemalloc_mb": {
+    "current": 0.973,
+    "peak": 5.814
+  }
+}

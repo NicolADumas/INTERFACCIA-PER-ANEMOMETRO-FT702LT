@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import json
 import logging
 import os
 from pathlib import Path
 import queue
+import shutil
 import sqlite3
 import threading
 import time
-from typing import Callable, Iterator, Optional
+from typing import Any, Callable, Iterator, Optional
 
 from gui_python.core.models import (
     DataSourceType,
@@ -87,7 +89,52 @@ CREATE TABLE IF NOT EXISTS lookup_rows (
 
 CREATE INDEX IF NOT EXISTS idx_raw_session_seq ON raw_samples(session_id, sequence_id);
 CREATE INDEX IF NOT EXISTS idx_lut_session_idx ON lookup_rows(session_id, sample_index);
+
+CREATE TABLE IF NOT EXISTS campaign_segments (
+    segment_id TEXT PRIMARY KEY,
+    campaign_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    segment_index INTEGER NOT NULL,
+    start_time_utc TEXT NOT NULL,
+    end_time_utc TEXT,
+    reason TEXT NOT NULL,
+    n_raw_samples INTEGER NOT NULL DEFAULT 0,
+    n_lookup_rows INTEGER NOT NULL DEFAULT 0,
+    metadata_json TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS interruption_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    campaign_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    segment_id TEXT,
+    start_time_utc TEXT NOT NULL,
+    end_time_utc TEXT,
+    duration_s REAL,
+    reason TEXT NOT NULL,
+    estimated_missing_samples INTEGER,
+    is_count_verified INTEGER NOT NULL DEFAULT 0
+);
 """
+
+
+@dataclass(frozen=True)
+class StorageMetrics:
+    """Thread-safe observability snapshot for SQLite writer durability and throughput (P04/P08)."""
+
+    rows_enqueued: int = 0
+    rows_committed: int = 0
+    raw_committed: int = 0
+    lut_committed: int = 0
+    commit_count: int = 0
+    last_commit_ms: float = 0.0
+    max_commit_ms: float = 0.0
+    queue_size: int = 0
+    queue_hwm: int = 0
+    wal_checkpoints: int = 0
+    db_bytes: int = 0
+    wal_bytes: int = 0
+    synchronous_mode: str = "NORMAL"
 
 
 @dataclass(frozen=True)
@@ -217,6 +264,7 @@ class SessionStorage:
         commit_batch_size: int = 50,
         journal_mode: str = "WAL",
         synchronous: str = "NORMAL",
+        checkpoint_every_commits: int = 20,
         on_storage_error: Optional[Callable[[str, Exception], None]] = None,
         on_queue_overflow: Optional[Callable[[], None]] = None,
     ) -> None:
@@ -228,7 +276,9 @@ class SessionStorage:
         self._commit_interval_s = max(0.05, float(commit_interval_s))
         self._commit_batch_size = max(1, int(commit_batch_size))
         self._journal_mode = journal_mode
-        self._synchronous = synchronous
+        sync_clean = str(synchronous).upper()
+        self._synchronous = sync_clean if sync_clean in ("NORMAL", "FULL", "EXTRA") else "NORMAL"
+        self._checkpoint_every_commits = max(1, int(checkpoint_every_commits))
         self._on_storage_error = on_storage_error
         self._on_queue_overflow = on_queue_overflow
 
@@ -239,6 +289,17 @@ class SessionStorage:
         self._failed = False
         self._last_error: Optional[str] = None
         self._dropped_items = 0
+        self._rows_enqueued = 0
+        self._rows_committed = 0
+        self._raw_committed = 0
+        self._lut_committed = 0
+        self._commit_count = 0
+        self._last_commit_ms = 0.0
+        self._max_commit_ms = 0.0
+        self._queue_hwm = 0
+        self._wal_checkpoints = 0
+        self._cached_db_bytes = 0
+        self._cached_wal_bytes = 0
         self._lock = threading.Lock()
 
     @property
@@ -275,6 +336,25 @@ class SessionStorage:
     def last_error(self) -> Optional[str]:
         with self._lock:
             return self._last_error
+
+    def get_metrics(self) -> StorageMetrics:
+        qsz = self._queue.qsize()
+        with self._lock:
+            return StorageMetrics(
+                rows_enqueued=self._rows_enqueued,
+                rows_committed=self._rows_committed,
+                raw_committed=self._raw_committed,
+                lut_committed=self._lut_committed,
+                commit_count=self._commit_count,
+                last_commit_ms=round(self._last_commit_ms, 3),
+                max_commit_ms=round(self._max_commit_ms, 3),
+                queue_size=qsz,
+                queue_hwm=max(self._queue_hwm, qsz),
+                wal_checkpoints=self._wal_checkpoints,
+                db_bytes=self._cached_db_bytes,
+                wal_bytes=self._cached_wal_bytes,
+                synchronous_mode=self._synchronous,
+            )
 
     def start(self) -> None:
         """Create session directory, initialize SQLite schema, and start writer thread.
@@ -336,6 +416,12 @@ class SessionStorage:
                 return False
         try:
             self._queue.put_nowait(op)
+            qsz = self._queue.qsize()
+            with self._lock:
+                if isinstance(op, (_WriteRawOp, _WriteLookupOp)):
+                    self._rows_enqueued += 1
+                if qsz > self._queue_hwm:
+                    self._queue_hwm = qsz
             return True
         except queue.Full:
             with self._lock:
@@ -390,57 +476,96 @@ class SessionStorage:
             conn.execute(f"PRAGMA synchronous={self._synchronous};")
             conn.execute("PRAGMA busy_timeout=5000;")
 
-            pending_ops = 0
+            pending_raw = 0
+            pending_lut = 0
             last_commit = time.monotonic()
+
+            def _do_commit(*, allow_checkpoint: bool = True) -> None:
+                nonlocal pending_raw, pending_lut, last_commit
+                pending_total = pending_raw + pending_lut
+                tc0 = time.perf_counter()
+                conn.commit()
+                dt_ms = (time.perf_counter() - tc0) * 1000.0
+                do_ckpt = False
+                with self._lock:
+                    self._rows_committed += pending_total
+                    self._raw_committed += pending_raw
+                    self._lut_committed += pending_lut
+                    if pending_total > 0:
+                        self._commit_count += 1
+                    self._last_commit_ms = dt_ms
+                    if dt_ms > self._max_commit_ms:
+                        self._max_commit_ms = dt_ms
+                    if (
+                        allow_checkpoint
+                        and self._commit_count > 0
+                        and (self._commit_count % self._checkpoint_every_commits == 0)
+                    ):
+                        do_ckpt = True
+                pending_raw = 0
+                pending_lut = 0
+                last_commit = time.monotonic()
+                if do_ckpt:
+                    try:
+                        conn.execute("PRAGMA wal_checkpoint(PASSIVE);")
+                        with self._lock:
+                            self._wal_checkpoints += 1
+                    except sqlite3.Error:
+                        pass
+                # Refresh cached file sizes on the background writer thread (zero GUI stat syscalls)
+                try:
+                    db_b = self._db_path.stat().st_size if self._db_path.exists() else 0
+                    wal_p = Path(str(self._db_path) + "-wal")
+                    wal_b = wal_p.stat().st_size if wal_p.exists() else 0
+                    with self._lock:
+                        self._cached_db_bytes = db_b
+                        self._cached_wal_bytes = wal_b
+                except OSError:
+                    pass
 
             while True:
                 wait_s = max(0.02, self._commit_interval_s - (time.monotonic() - last_commit))
                 try:
                     op = self._queue.get(timeout=wait_s)
                 except queue.Empty:
-                    if pending_ops > 0:
-                        conn.commit()
-                        pending_ops = 0
-                        last_commit = time.monotonic()
+                    if (pending_raw + pending_lut) > 0:
+                        _do_commit()
                     continue
 
                 if isinstance(op, _WriteRawOp):
                     self._insert_raw(conn, op.sample)
-                    pending_ops += 1
+                    pending_raw += 1
                 elif isinstance(op, _WriteLookupOp):
                     self._insert_lookup(conn, op.row)
-                    pending_ops += 1
+                    pending_lut += 1
                 elif isinstance(op, _UpdateMetadataOp):
                     self._upsert_metadata(conn, op.metadata)
-                    conn.commit()
+                    _do_commit()
                     write_metadata_json_atomic(self._meta_path, op.metadata)
-                    pending_ops = 0
-                    last_commit = time.monotonic()
                 elif isinstance(op, _FlushOp):
-                    conn.commit()
-                    pending_ops = 0
-                    last_commit = time.monotonic()
+                    _do_commit()
                     op.done_event.set()
                 elif isinstance(op, _StopOp):
                     if op.metadata is not None:
                         self._upsert_metadata(conn, op.metadata)
-                    conn.commit()
+                    _do_commit(allow_checkpoint=False)
                     if op.metadata is not None:
                         write_metadata_json_atomic(self._meta_path, op.metadata)
                     # Checkpoint WAL cleanly on normal close
                     try:
                         conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+                        with self._lock:
+                            self._wal_checkpoints += 1
                     except sqlite3.Error:
                         pass
                     break
 
                 now = time.monotonic()
+                pending_ops = pending_raw + pending_lut
                 if pending_ops >= self._commit_batch_size or (
                     pending_ops > 0 and (now - last_commit) >= self._commit_interval_s
                 ):
-                    conn.commit()
-                    pending_ops = 0
-                    last_commit = now
+                    _do_commit()
 
         except Exception as exc:
             self._handle_writer_error(exc)
@@ -596,9 +721,111 @@ class SessionStorage:
             conn.close()
 
     @staticmethod
-    def iter_lookup_rows(db_path: Path, batch_size: int = 1000) -> Iterator[LookupRow]:
+    def default_local_data_dir() -> Path:
+        """Return OS-local data directory outside OneDrive for active 24/7 SQLite databases (P04.4)."""
+        if os.name == "nt":
+            base = os.environ.get("LOCALAPPDATA")
+            if base:
+                return Path(base) / "FT702LT-WindDAQ"
+        return Path.home() / ".ft702lt_wind_daq"
+
+    @staticmethod
+    def verify_integrity(db_path: Path) -> tuple[bool, str]:
+        """Run PRAGMA integrity_check on a SQLite database."""
         conn = sqlite3.connect(str(db_path), timeout=5.0)
         try:
+            res = conn.execute("PRAGMA integrity_check;").fetchone()
+            msg = str(res[0]) if res else "unknown"
+            return (msg.lower() == "ok", msg)
+        finally:
+            conn.close()
+
+    @staticmethod
+    def create_online_backup(src_db: Path, dest_db: Path, *, pages_per_step: int = 250) -> Path:
+        """Create a crash-consistent online SQLite backup via sqlite3.Connection.backup() (P04.7)."""
+        src_db = Path(src_db)
+        dest_db = Path(dest_db)
+        dest_db.parent.mkdir(parents=True, exist_ok=True)
+        tmp_db = dest_db.with_name(dest_db.name + ".tmp")
+        if tmp_db.exists():
+            tmp_db.unlink()
+
+        src_conn = sqlite3.connect(str(src_db), timeout=10.0)
+        dst_conn = sqlite3.connect(str(tmp_db), timeout=10.0)
+        try:
+            src_conn.backup(dst_conn, pages=pages_per_step)
+            dst_conn.commit()
+        except Exception:
+            dst_conn.close()
+            src_conn.close()
+            if tmp_db.exists():
+                try:
+                    tmp_db.unlink()
+                except OSError:
+                    pass
+            raise
+        else:
+            dst_conn.close()
+            src_conn.close()
+
+        ok, msg = SessionStorage.verify_integrity(tmp_db)
+        if not ok:
+            tmp_db.unlink(missing_ok=True)
+            raise sqlite3.DatabaseError(f"Backup integrity_check failed: {msg}")
+        os.replace(tmp_db, dest_db)
+        return dest_db
+
+    @staticmethod
+    def estimate_storage_planning(
+        target_dir: Path,
+        *,
+        db_path: Optional[Path] = None,
+        poll_hz: float = 5.0,
+        sampling_period_s: float = 1.0,
+        save_raw: bool = True,
+    ) -> dict[str, Any]:
+        """Estimate daily DB growth and remaining disk duration using observed or empirical row sizes (P09.6)."""
+        samples_per_day = int(round(poll_hz * 86400.0)) if save_raw else 0
+        lut_per_day = int(round(86400.0 / max(0.2, sampling_period_s)))
+
+        bytes_per_raw = 180.0
+        bytes_per_lut = 240.0
+        based_on_observed = False
+        if db_path is not None and db_path.exists():
+            raw_cnt, lut_cnt = SessionStorage.count_rows(db_path)
+            total_rows = raw_cnt + lut_cnt
+            if total_rows >= 50:
+                size_b = float(db_path.stat().st_size)
+                avg_b = max(120.0, size_b / total_rows)
+                bytes_per_raw = avg_b
+                bytes_per_lut = avg_b * 1.2
+                based_on_observed = True
+
+        daily_bytes = samples_per_day * bytes_per_raw + lut_per_day * bytes_per_lut
+        daily_mb = daily_bytes / (1024.0 * 1024.0)
+
+        probe = target_dir if target_dir.exists() else target_dir.parent
+        while not probe.exists() and probe != probe.parent:
+            probe = probe.parent
+        usage = shutil.disk_usage(probe)
+        free_mb = usage.free / (1024.0 * 1024.0)
+        est_days = (free_mb / daily_mb) if daily_mb > 0 else None
+
+        return {
+            "samples_per_day": samples_per_day,
+            "lut_rows_per_day": lut_per_day,
+            "estimated_daily_mb": round(daily_mb, 2),
+            "free_disk_mb": round(free_mb, 2),
+            "estimated_remaining_days": round(est_days, 1) if est_days is not None else None,
+            "based_on_observed_db": based_on_observed,
+            "note": "Stima indicativa (esclude crescita log/export/backup e variazioni filesystem).",
+        }
+
+    @staticmethod
+    def iter_lookup_rows(db_path: Path, batch_size: int = 250) -> Iterator[LookupRow]:
+        conn = sqlite3.connect(str(db_path), timeout=5.0, isolation_level=None)
+        try:
+            conn.execute("BEGIN DEFERRED;")
             cur = conn.execute(
                 """
                 SELECT session_id, sample_index, t_s, timestamp_utc,
@@ -620,12 +847,17 @@ class SessionStorage:
                 for r in batch:
                     yield _row_to_lookup(r)
         finally:
+            try:
+                conn.execute("COMMIT;")
+            except sqlite3.Error:
+                pass
             conn.close()
 
     @staticmethod
-    def iter_raw_samples(db_path: Path, batch_size: int = 1000) -> Iterator[WindSample]:
-        conn = sqlite3.connect(str(db_path), timeout=5.0)
+    def iter_raw_samples(db_path: Path, batch_size: int = 250) -> Iterator[WindSample]:
+        conn = sqlite3.connect(str(db_path), timeout=5.0, isolation_level=None)
         try:
+            conn.execute("BEGIN DEFERRED;")
             cur = conn.execute(
                 """
                 SELECT sequence_id, connection_id,
@@ -659,6 +891,10 @@ class SessionStorage:
                         source=DataSourceType(r[13]),
                     )
         finally:
+            try:
+                conn.execute("COMMIT;")
+            except sqlite3.Error:
+                pass
             conn.close()
 
 

@@ -6,7 +6,7 @@ import math
 from typing import Optional
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen, QPolygonF
+from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
@@ -66,6 +66,21 @@ class CompassDialCanvas(QWidget):
         self._is_active_valid: bool = False
         self._is_calm: bool = False
 
+        # V1.2 P05 static dial QPixmap cache (rebuilt only on resize/DPR/bounds change)
+        self._static_pixmap: Optional[QPixmap] = None
+        self._static_cache_key: Optional[tuple] = None
+        self.static_cache_builds: int = 0
+        self.static_cache_hits: int = 0
+        self.paint_count: int = 0
+
+    def invalidate_static_cache(self) -> None:
+        self._static_pixmap = None
+        self._static_cache_key = None
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self.invalidate_static_cache()
+
     def sizeHint(self) -> QSize:  # noqa: N802
         return QSize(self._pref_diameter, self._pref_diameter)
 
@@ -73,9 +88,14 @@ class CompassDialCanvas(QWidget):
         return QSize(self._min_diameter, self._min_diameter)
 
     def set_diameter_bounds(self, min_diam: int, pref_diam: int) -> None:
-        self._min_diameter = max(90, int(min_diam))
-        self._pref_diameter = max(self._min_diameter, int(pref_diam))
+        new_min = max(90, int(min_diam))
+        new_pref = max(new_min, int(pref_diam))
+        if new_min == self._min_diameter and new_pref == self._pref_diameter:
+            return
+        self._min_diameter = new_min
+        self._pref_diameter = new_pref
         self.setMinimumSize(self._min_diameter, self._min_diameter)
+        self.invalidate_static_cache()
         self.updateGeometry()
         self.update()
 
@@ -97,11 +117,25 @@ class CompassDialCanvas(QWidget):
         direction_deg: Optional[float],
         is_active_valid: bool,
         is_calm: bool,
-    ) -> None:
+    ) -> bool:
+        same_dir = (
+            direction_deg is None and self._direction_deg is None
+        ) or (
+            direction_deg is not None
+            and self._direction_deg is not None
+            and abs(float(direction_deg) - float(self._direction_deg)) < 0.05
+        )
+        if (
+            same_dir
+            and is_active_valid == self._is_active_valid
+            and is_calm == self._is_calm
+        ):
+            return False
         self._direction_deg = direction_deg
         self._is_active_valid = is_active_valid
         self._is_calm = is_calm
         self.update()
+        return True
 
     def compute_dial_geometry(self) -> tuple[float, float, float, float]:
         """Compute (cx, cy, circle_radius, label_margin) from real widget size & QFontMetrics."""
@@ -118,31 +152,37 @@ class CompassDialCanvas(QWidget):
         radius = max(24.0, usable_side / 2.0)
         return cx, cy, radius, label_pad
 
-    def paintEvent(self, event) -> None:  # noqa: N802
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    def _ensure_static_pixmap(self, width: int, height: int, dpr: float) -> QPixmap:
+        key = (width, height, round(dpr, 3), self.font().pointSize())
+        if self._static_pixmap is not None and self._static_cache_key == key:
+            self.static_cache_hits += 1
+            return self._static_pixmap
 
-        rect = self.rect()
-        if rect.width() < 80 or rect.height() < 80:
-            return
+        phys_w = max(1, int(round(width * dpr)))
+        phys_h = max(1, int(round(height * dpr)))
+        pm = QPixmap(phys_w, phys_h)
+        pm.setDevicePixelRatio(dpr)
+        pm.fill(Qt.GlobalColor.transparent)
 
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         cx, cy, radius, label_pad = self.compute_dial_geometry()
 
         # 1. Outer circular dial background (strictly circular: rx == ry == radius)
-        painter.setPen(QPen(QColor(COLORS["border"]), 2.0))
-        painter.setBrush(QBrush(QColor(COLORS["bg_input"])))
-        painter.drawEllipse(QPointF(cx, cy), radius, radius)
+        p.setPen(QPen(QColor(COLORS["border"]), 2.0))
+        p.setBrush(QBrush(QColor(COLORS["bg_input"])))
+        p.drawEllipse(QPointF(cx, cy), radius, radius)
 
         # 2. Inner concentric reference rings
-        painter.setPen(QPen(QColor("#1E293B"), 1.0, Qt.PenStyle.DashLine))
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawEllipse(QPointF(cx, cy), radius * 0.65, radius * 0.65)
-        painter.drawEllipse(QPointF(cx, cy), radius * 0.32, radius * 0.32)
+        p.setPen(QPen(QColor("#1E293B"), 1.0, Qt.PenStyle.DashLine))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawEllipse(QPointF(cx, cy), radius * 0.65, radius * 0.65)
+        p.drawEllipse(QPointF(cx, cy), radius * 0.32, radius * 0.32)
 
         # Crosshair axes
-        painter.setPen(QPen(QColor("#1E293B"), 1.0))
-        painter.drawLine(QPointF(cx - radius * 0.80, cy), QPointF(cx + radius * 0.80, cy))
-        painter.drawLine(QPointF(cx, cy - radius * 0.80), QPointF(cx, cy + radius * 0.80))
+        p.setPen(QPen(QColor("#1E293B"), 1.0))
+        p.drawLine(QPointF(cx - radius * 0.80, cy), QPointF(cx + radius * 0.80, cy))
+        p.drawLine(QPointF(cx, cy - radius * 0.80), QPointF(cx, cy + radius * 0.80))
 
         # 3. Graduated angular ticks (every 10°, medium every 30°, major every 90°)
         for deg in range(0, 360, 10):
@@ -158,14 +198,13 @@ class CompassDialCanvas(QWidget):
             else:
                 inner = radius * 0.92
                 pen = QPen(QColor(COLORS["border"]), 1.0)
-            painter.setPen(pen)
-            painter.drawLine(
+            p.setPen(pen)
+            p.drawLine(
                 QPointF(cx + inner * cos_a, cy + inner * sin_a),
                 QPointF(cx + radius * 0.99 * cos_a, cy + radius * 0.99 * sin_a),
             )
 
         # 4. Cardinal (N, E, S, O) & intercardinal (NE, SE, SO, NO) labels outside rim
-        #    sized with QFontMetrics so they stay strictly within widget rect
         base_pt = max(8, min(11, int(radius / 8.0)))
         card_font = QFont(self.font())
         card_font.setPointSize(base_pt)
@@ -199,18 +238,38 @@ class CompassDialCanvas(QWidget):
             lx = cx + dist * math.cos(rad)
             ly = cy + dist * math.sin(rad)
 
-            # Clamp box strictly inside widget rect
-            left = max(1.0, min(rect.width() - w_txt - 1.0, lx - w_txt / 2.0))
-            top = max(1.0, min(rect.height() - h_txt - 1.0, ly - h_txt / 2.0))
+            left = max(1.0, min(width - w_txt - 1.0, lx - w_txt / 2.0))
+            top = max(1.0, min(height - h_txt - 1.0, ly - h_txt / 2.0))
 
-            painter.setFont(card_font if is_cardinal else inter_font)
+            p.setFont(card_font if is_cardinal else inter_font)
             color = (
                 COLORS["err_red"]
                 if text == "N"
                 else (COLORS["text_primary"] if is_cardinal else COLORS["text_secondary"])
             )
-            painter.setPen(QColor(color))
-            painter.drawText(QRectF(left, top, w_txt, h_txt), Qt.AlignmentFlag.AlignCenter, text)
+            p.setPen(QColor(color))
+            p.drawText(QRectF(left, top, w_txt, h_txt), Qt.AlignmentFlag.AlignCenter, text)
+
+        p.end()
+        self._static_pixmap = pm
+        self._static_cache_key = key
+        self.static_cache_builds += 1
+        return pm
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        self.paint_count += 1
+        rect = self.rect()
+        if rect.width() < 80 or rect.height() < 80:
+            return
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        dpr = max(1.0, float(self.devicePixelRatioF()))
+        static_pm = self._ensure_static_pixmap(rect.width(), rect.height(), dpr)
+        painter.drawPixmap(0, 0, static_pm)
+
+        cx, cy, radius, _ = self.compute_dial_geometry()
 
         # 5. Meteorological wind-origin vector (drawn ONLY when direction is present & not CALM)
         if self._direction_deg is not None and not self._is_calm:
@@ -274,6 +333,10 @@ class WindCompassWidget(QFrame):
         self.setObjectName("CompassPanelFrame")
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
         self.setMinimumSize(250, 235)
+        self._last_state_key: Optional[tuple] = None
+        self._last_controls_locked: Optional[bool] = None
+        self.rendered_updates: int = 0
+        self.skipped_updates: int = 0
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -375,8 +438,19 @@ class WindCompassWidget(QFrame):
 
     def set_controls_locked(self, locked: bool) -> None:
         """Lock offset and reference controls during an active recording session."""
-        self.offset_spin.setEnabled(not locked)
-        self.ref_combo.setEnabled(not locked)
+        flag = bool(locked)
+        if flag == self._last_controls_locked:
+            return
+        self._last_controls_locked = flag
+        self.offset_spin.setEnabled(not flag)
+        self.ref_combo.setEnabled(not flag)
+
+    @staticmethod
+    def _set_lbl(lbl: QLabel, text: str, style: Optional[str] = None) -> None:
+        if lbl.text() != text:
+            lbl.setText(text)
+        if style is not None and lbl.styleSheet() != style:
+            lbl.setStyleSheet(style)
 
     def update_state(
         self,
@@ -386,7 +460,31 @@ class WindCompassWidget(QFrame):
         last_valid_sample: Optional[WindSample],
         is_stale: bool,
         last_valid_age_s: Optional[float],
-    ) -> None:
+    ) -> bool:
+        age_bucket = (
+            round(last_valid_age_s, 1)
+            if (last_valid_age_s is not None and (is_stale or (last_sample is not None and not last_sample.is_valid)))
+            else None
+        )
+        state_key = (
+            conn_state,
+            None if last_sample is None else (
+                last_sample.quality_code,
+                last_sample.is_valid,
+                last_sample.wind_dir_corrected_deg,
+                last_sample.wind_dir_raw_deg,
+                last_sample.wind_speed_mps,
+            ),
+            None if last_valid_sample is None else last_valid_sample.wind_dir_corrected_deg,
+            is_stale,
+            age_bucket,
+        )
+        if state_key == self._last_state_key:
+            self.skipped_updates += 1
+            return False
+        self._last_state_key = state_key
+        self.rendered_updates += 1
+
         if conn_state in (
             ConnectionState.DISCONNECTED,
             ConnectionState.ERROR,
@@ -394,31 +492,38 @@ class WindCompassWidget(QFrame):
         ):
             badge_txt = "ERRORE" if conn_state == ConnectionState.ERROR else "DISCONNESSO"
             badge_col = COLORS["err_red"] if conn_state == ConnectionState.ERROR else COLORS["muted"]
-            self.status_badge.setText(badge_txt)
-            self.status_badge.setStyleSheet(build_badge_style(badge_col, "#FFFFFF"))
+            self._set_lbl(self.status_badge, badge_txt, build_badge_style(badge_col, "#FFFFFF"))
             self.dial.set_reading(direction_deg=None, is_active_valid=False, is_calm=False)
-            self.numeric_dir_label.setText("---°")
-            self.numeric_dir_label.setStyleSheet(
-                f"color: {COLORS['muted']}; font-size: 16px; font-weight: 700;"
+            self._set_lbl(
+                self.numeric_dir_label,
+                "---°",
+                f"color: {COLORS['muted']}; font-size: 16px; font-weight: 700;",
             )
-            self.detail_label.setText("Provenienza vento • Sorgente non connessa")
-            return
+            self._set_lbl(self.detail_label, "Provenienza vento • Sorgente non connessa")
+            return True
 
         if last_sample is None:
-            self.status_badge.setText("ATTESA DATI")
-            self.status_badge.setStyleSheet(build_badge_style(COLORS["warn_amber"], "#0B1220"))
-            self.dial.set_reading(direction_deg=None, is_active_valid=False, is_calm=False)
-            self.numeric_dir_label.setText("---°")
-            self.numeric_dir_label.setStyleSheet(
-                f"color: {COLORS['muted']}; font-size: 16px; font-weight: 700;"
+            self._set_lbl(
+                self.status_badge,
+                "ATTESA DATI",
+                build_badge_style(COLORS["warn_amber"], "#0B1220"),
             )
-            self.detail_label.setText("In attesa della prima risposta valida FT702LT...")
-            return
+            self.dial.set_reading(direction_deg=None, is_active_valid=False, is_calm=False)
+            self._set_lbl(
+                self.numeric_dir_label,
+                "---°",
+                f"color: {COLORS['muted']}; font-size: 16px; font-weight: 700;",
+            )
+            self._set_lbl(self.detail_label, "In attesa della prima risposta valida FT702LT...")
+            return True
 
         if is_stale:
             age_txt = f"{last_valid_age_s:.1f} s" if last_valid_age_s is not None else "?"
-            self.status_badge.setText("STALE")
-            self.status_badge.setStyleSheet(build_badge_style(COLORS["warn_amber"], "#0B1220"))
+            self._set_lbl(
+                self.status_badge,
+                "STALE",
+                build_badge_style(COLORS["warn_amber"], "#0B1220"),
+            )
             self.dial.set_reading(
                 direction_deg=(
                     last_valid_sample.wind_dir_corrected_deg if last_valid_sample else None
@@ -426,69 +531,90 @@ class WindCompassWidget(QFrame):
                 is_active_valid=False,
                 is_calm=False,
             )
-            self.numeric_dir_label.setText("---° — STALE")
-            self.numeric_dir_label.setStyleSheet(
-                f"color: {COLORS['warn_amber']}; font-size: 15px; font-weight: 700;"
+            self._set_lbl(
+                self.numeric_dir_label,
+                "---° — STALE",
+                f"color: {COLORS['warn_amber']}; font-size: 15px; font-weight: 700;",
             )
             if last_valid_sample and last_valid_sample.wind_dir_corrected_deg is not None:
-                self.detail_label.setText(
-                    f"Dato obsoleto — ultima valida: {last_valid_sample.wind_dir_corrected_deg:05.1f}° ({age_txt} fa)"
+                self._set_lbl(
+                    self.detail_label,
+                    f"Dato obsoleto — ultima valida: {last_valid_sample.wind_dir_corrected_deg:05.1f}° ({age_txt} fa)",
                 )
             else:
-                self.detail_label.setText(f"Dato obsoleto ({age_txt} fa)")
-            return
+                self._set_lbl(self.detail_label, f"Dato obsoleto ({age_txt} fa)")
+            return True
 
         if not last_sample.is_valid:
             # Never present last valid direction as an active live reading
             age_txt = f" ({last_valid_age_s:.1f} s fa)" if last_valid_age_s is not None else ""
-            self.status_badge.setText(last_sample.quality_code.value)
-            self.status_badge.setStyleSheet(build_badge_style(COLORS["err_red"], "#FFFFFF"))
+            self._set_lbl(
+                self.status_badge,
+                last_sample.quality_code.value,
+                build_badge_style(COLORS["err_red"], "#FFFFFF"),
+            )
             self.dial.set_reading(direction_deg=None, is_active_valid=False, is_calm=False)
-            self.numeric_dir_label.setText("---° — ERRORE")
-            self.numeric_dir_label.setStyleSheet(
-                f"color: {COLORS['err_red']}; font-size: 15px; font-weight: 700;"
+            self._set_lbl(
+                self.numeric_dir_label,
+                "---° — ERRORE",
+                f"color: {COLORS['err_red']}; font-size: 15px; font-weight: 700;",
             )
             if last_valid_sample and last_valid_sample.wind_dir_corrected_deg is not None:
-                self.detail_label.setText(
+                self._set_lbl(
+                    self.detail_label,
                     f"Misura non valida [{last_sample.quality_code.value}] • "
-                    f"ultima valida: {last_valid_sample.wind_dir_corrected_deg:05.1f}°{age_txt}"
+                    f"ultima valida: {last_valid_sample.wind_dir_corrected_deg:05.1f}°{age_txt}",
                 )
             else:
-                self.detail_label.setText(f"Misura non valida: {last_sample.quality_code.value}")
-            return
+                self._set_lbl(
+                    self.detail_label,
+                    f"Misura non valida: {last_sample.quality_code.value}",
+                )
+            return True
 
         if last_sample.quality_code == QualityCode.CALM:
-            self.status_badge.setText("CALMA")
-            self.status_badge.setStyleSheet(build_badge_style(COLORS["accent_cyan"], "#0B1220"))
+            self._set_lbl(
+                self.status_badge,
+                "CALMA",
+                build_badge_style(COLORS["accent_cyan"], "#0B1220"),
+            )
             self.dial.set_reading(
                 direction_deg=last_sample.wind_dir_corrected_deg,
                 is_active_valid=True,
                 is_calm=True,
             )
-            self.numeric_dir_label.setText("CALMA — dir. N/S")
-            self.numeric_dir_label.setStyleSheet(
-                f"color: {COLORS['accent_cyan']}; font-size: 15px; font-weight: 700;"
+            self._set_lbl(
+                self.numeric_dir_label,
+                "CALMA — dir. N/S",
+                f"color: {COLORS['accent_cyan']}; font-size: 15px; font-weight: 700;",
             )
-            self.detail_label.setText(
-                f"0.0 m/s • direzione grezza {last_sample.wind_dir_raw_deg}° non significativa"
+            self._set_lbl(
+                self.detail_label,
+                f"0.0 m/s • direzione grezza {last_sample.wind_dir_raw_deg}° non significativa",
             )
-            return
+            return True
 
         # Valid active wind reading
         corr = float(last_sample.wind_dir_corrected_deg or 0.0)
         sector = direction_to_cardinal_it(corr)
-        self.status_badge.setText("LIVE")
-        self.status_badge.setStyleSheet(build_badge_style(COLORS["ok_green"], "#0B1220"))
+        self._set_lbl(
+            self.status_badge,
+            "LIVE",
+            build_badge_style(COLORS["ok_green"], "#0B1220"),
+        )
         self.dial.set_reading(direction_deg=corr, is_active_valid=True, is_calm=False)
-        self.numeric_dir_label.setText(f"{corr:05.1f}° — {sector}")
-        self.numeric_dir_label.setStyleSheet(
-            f"color: {COLORS['text_primary']}; font-size: 16px; font-weight: 700;"
+        self._set_lbl(
+            self.numeric_dir_label,
+            f"{corr:05.1f}° — {sector}",
+            f"color: {COLORS['text_primary']}; font-size: 16px; font-weight: 700;",
         )
         spd_txt = (
             f"{last_sample.wind_speed_mps:.1f} m/s"
             if last_sample.wind_speed_mps is not None
             else "--.- m/s"
         )
-        self.detail_label.setText(
-            f"Provenienza • {spd_txt} • Grezza: {last_sample.wind_dir_raw_deg}°"
+        self._set_lbl(
+            self.detail_label,
+            f"Provenienza • {spd_txt} • Grezza: {last_sample.wind_dir_raw_deg}°",
         )
+        return True
