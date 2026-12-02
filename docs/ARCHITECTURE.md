@@ -1,0 +1,55 @@
+# Architettura di Sistema — FT702LT Wind Acquisition & Analysis System
+
+## 1. Panoramica End-to-End
+
+Il sistema acquisisce velocità e direzione del vento da un anemometro ultrasonico digitale **FT Technologies FT702LT (versione RS485)** tramite un ponte embedded basato su **Arduino Uno R3 + MAX485**, verso un'applicazione desktop scientifica **Python (PySide6 + PyQtGraph + SQLite)**.
+
+```mermaid
+flowchart LR
+    S["FT702LT RS485 (24V DC)"] -->|RS485 Half-Duplex 19200/9600 8N1| M["MAX485 Transceiver"]
+    M -->|"AltSoftSerial D8(RX)/D9(TX) + D4(DE/RE)"| A["Arduino Uno R3 (ATmega328P)"]
+    A -->|USB Serial 115200 8N1 CSV + #CTRL| W["SerialDataSource (Thread Acquisizione)"]
+    SIM["SimulatedDataSource (16 scenari)"] -.->|"Stesso parser CSV + validazione"| Q
+    W --> Q["Coda Eventi Limitata (2048)"]
+    Q --> C["AcquisitionController (Dispatcher)"]
+    C --> B["AcquisitionBuffer (Ring Buffer Live)"]
+    C --> SM["SessionManager + SamplingScheduler"]
+    SM --> ST["SessionStorage (Thread SQLite WAL)"]
+    B --> GUI["Thread GUI PySide6 + PyQtGraph (15 Hz)"]
+    SM --> GUI
+    ST --> EX["Exporter Atomico (CSV UTF-8 / Excel IT / JSON)"]
+```
+
+## 2. Separazione delle Responsabilità
+
+| Livello | Modulo | Responsabilità |
+|---|---|---|
+| Embedded | `firmware/ft702lt_uno/` | Polling non bloccante ≤ 5 Hz, controllo DE/RE half-duplex, verifica XOR checksum e campi WVP, emissione CSV ASCII 5 colonne + righe `#`. |
+| Core | `gui_python/core/` | Modelli immutabili (`WindSample`, `LookupRow`), configurazione JSON, clock iniettabile (`SystemClock` / `ManualClock`), unwrapper `millis()` 32-bit, stato thread-safe. |
+| Comunicazione | `gui_python/communication/` | Interfaccia comune `DataSource`, enumerazione porte COM, parser FT702LT/Arduino-PC, worker seriale non bloccante. |
+| Analisi | `gui_python/analysis/` | Validazione rigorosa range/calma/offset, statistiche circolari (media circolare, risultante $R$, std circolare) e vettoriali ponderate, statistiche velocità. |
+| Acquisizione | `gui_python/acquisition/` | Ring buffer live, scheduler monotono drift-free `(t_(n-1), t_n]`, registratore LUT (`SNAPSHOT` / `INTERVAL_MEAN`), online Welford `RawLogger`, `SessionManager`, `AcquisitionController`. |
+| Persistenza | `gui_python/storage/` | Storage autorevole SQLite WAL con writer dedicato, export atomico (`.tmp` + `fsync` + `os.replace`), crash recovery sessioni interrotte. |
+| Simulazione | `gui_python/simulation/` & `tools/serial_simulator.py` | Generatore vento riproducibile (16 scenari), fault injection, simulatore integrato e simulatore seriale CLI. |
+| GUI Desktop | `gui_python/gui/` | Interfaccia PySide6 in italiano: connessione, grafico live PyQtGraph, bussola QPainter, controllo misurazione, QTableView paginata, statistiche/export, diagnostica. |
+
+## 3. Architettura Concorrente e Integrità Dati
+
+Sono isolati quattro domini esecutivi:
+1. **Thread di Acquisizione** (`SerialDataSource` / `SimulatedDataSource`): I/O seriale con timeout finiti (`0.1 s`), ricostruzione righe, timestamping monotono + UTC, validazione, inserimento non bloccante nella coda eventi limitata (`sample_queue_maxsize = 2048`).
+2. **Thread Controller** (`AcquisitionControllerLoop`): consuma eventi, aggiorna `ApplicationState`, `AcquisitionBuffer`, diagnostica e `SessionManager`, avanza lo scheduler per emettere righe `MISSING` anche in assenza di traffico.
+3. **Thread di Persistenza** (`SQLiteWriter`): unico writer su `session.sqlite3`, commit periodici a batch (`1.0 s` o `50` righe), configurazione SQLite `PRAGMA journal_mode=WAL` e `PRAGMA synchronous=NORMAL`.
+4. **Thread GUI** (`QApplication`): sola visualizzazione a 15 Hz tramite `QTimer` e bridge segnali Qt (`_UiSignalBridge`). Nessuna lettura seriale bloccante o scrittura pesante avviene nel thread GUI.
+
+**Politica anti-perdita silenziosa**: in caso di saturazione della coda eventi o della coda storage, il contatore perdite viene incrementato esplicitamente, registrato nei log, segnalato all'utente e la sessione attiva viene arrestata in sicurezza (`INTERRUPTED`).
+
+## 4. Gestione dei Tre Riferimenti Temporali
+
+1. **`arduino_ms` / `arduino_unwrapped_ms`**: tempo locale del microcontrollore al completamento della risposta (o al rilevamento dell'errore). Non rappresenta il timestamp interno esatto della misura ultrasonica; Arduino e PC non condividono un clock hardware sincronizzato. Il rollover a 32 bit (~49,71 giorni) viene gestito da `ArduinoMillisUnwrapper` distinguendolo dai reset inattesi tramite confronto con `monotonic_ns` e messaggi `#BOOT`.
+2. **`received_monotonic_ns`**: `time.monotonic_ns()` del PC, immune da modifiche manuali dell'ora, NTP, ora legale (DST) e cambi di fuso orario. È l'unico riferimento usato per scheduling LUT (`t_n = t0 + n * Ts`) e durata sessione.
+3. **`received_timestamp_utc`**: timestamp PC UTC in formato ISO 8601 (`YYYY-MM-DDTHH:MM:SS.mmmZ`).
+
+## 5. Scelte SQLite (Durabilità vs Prestazioni)
+
+- `journal_mode=WAL`: consente letture concorrenti dalla GUI (paginazione tabella) e dall'exporter mentre il writer thread scrive, riducendo la contesa di lock.
+- `synchronous=NORMAL`: offre un ottimo equilibrio tra throughput (supporta facilmente >50 Hz di stress) e durabilità in modalità WAL. Tutte le transazioni confermate sopravvivono a crash dell'applicazione; in caso di improvvisa mancanza di corrente del sistema operativo, l'ultimo frame WAL non ancora checkpointato potrebbe andare perso (non si garantisce il recupero dei dati non committati).

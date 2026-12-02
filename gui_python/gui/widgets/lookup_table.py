@@ -1,0 +1,305 @@
+"""QTableView + QAbstractTableModel Lookup Table viewer with bounded preview & SQLite paging."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Optional
+
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSortFilterProxyModel, Qt
+from PySide6.QtGui import QBrush, QColor
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QPushButton,
+    QTableView,
+    QVBoxLayout,
+    QWidget,
+)
+
+from gui_python.core.models import LookupRow, QualityCode
+from gui_python.storage.session_storage import SessionStorage
+
+
+COLUMNS: tuple[tuple[str, str], ...] = (
+    ("sample_index", "Indice"),
+    ("t_s", "Tempo [s]"),
+    ("timestamp_utc", "Timestamp UTC"),
+    ("wind_speed_mps", "Velocità [m/s]"),
+    ("wind_dir_deg", "Direzione [°]"),
+    ("status", "Stato sensore"),
+    ("quality", "Qualità"),
+    ("checksum_ok", "Checksum"),
+)
+
+
+class LookupTableModel(QAbstractTableModel):
+    """Dedicated Qt model backing QTableView without creating per-cell widgets."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._rows: list[LookupRow] = []
+
+    def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:  # noqa: N802
+        if parent.isValid():
+            return 0
+        return len(self._rows)
+
+    def columnCount(self, parent: QModelIndex = QModelIndex()) -> int:  # noqa: N802
+        if parent.isValid():
+            return 0
+        return len(COLUMNS)
+
+    def headerData(  # noqa: N802
+        self,
+        section: int,
+        orientation: Qt.Orientation,
+        role: int = Qt.ItemDataRole.DisplayRole,
+    ) -> Any:
+        if role != Qt.ItemDataRole.DisplayRole:
+            return None
+        if orientation == Qt.Orientation.Horizontal and 0 <= section < len(COLUMNS):
+            return COLUMNS[section][1]
+        return str(section + 1)
+
+    def data(self, index: QModelIndex, role: int = Qt.ItemDataRole.DisplayRole) -> Any:
+        if not index.isValid() or not (0 <= index.row() < len(self._rows)):
+            return None
+        row = self._rows[index.row()]
+        col = index.column()
+
+        if role == Qt.ItemDataRole.DisplayRole:
+            return self._display_value(row, col)
+
+        if role == Qt.ItemDataRole.UserRole:
+            # Numeric sort key for proxy sorting
+            return self._sort_value(row, col)
+
+        if role == Qt.ItemDataRole.TextAlignmentRole:
+            if col in (0, 1, 3, 4, 5, 7):
+                return int(Qt.AlignmentFlag.AlignCenter)
+            return int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
+
+        if role == Qt.ItemDataRole.BackgroundRole:
+            if not row.is_valid:
+                return QBrush(QColor(127, 29, 29, 110))  # Soft red tint for invalid/missing
+            if row.quality_code == QualityCode.PARTIAL_VALID:
+                return QBrush(QColor(120, 53, 15, 110))  # Soft amber for partial quality
+            if row.quality_code == QualityCode.CALM:
+                return QBrush(QColor(12, 74, 110, 90))   # Soft blue tint for calm
+            return None
+
+        if role == Qt.ItemDataRole.ForegroundRole:
+            if not row.is_valid:
+                return QBrush(QColor("#FCA5A5"))
+            if row.quality_code == QualityCode.PARTIAL_VALID:
+                return QBrush(QColor("#FCD34D"))
+            return None
+
+        return None
+
+    @staticmethod
+    def _display_value(row: LookupRow, col: int) -> str:
+        if col == 0:
+            return str(row.sample_index)
+        if col == 1:
+            return f"{row.t_s:.2f}"
+        if col == 2:
+            return row.timestamp_utc
+        if col == 3:
+            return "—" if row.wind_speed_mps is None else f"{row.wind_speed_mps:.2f}"
+        if col == 4:
+            if row.wind_dir_corrected_deg is None or row.quality_code == QualityCode.CALM:
+                return "—"
+            return f"{row.wind_dir_corrected_deg:.1f}"
+        if col == 5:
+            return "—" if row.sensor_status is None else row.sensor_status
+        if col == 6:
+            return row.quality_code.value
+        if col == 7:
+            if row.checksum_ok is None:
+                return "—"
+            return "OK" if row.checksum_ok else "ERR"
+        return ""
+
+    @staticmethod
+    def _sort_value(row: LookupRow, col: int) -> Any:
+        if col == 0:
+            return row.sample_index
+        if col == 1:
+            return row.t_s
+        if col == 2:
+            return row.timestamp_utc
+        if col == 3:
+            return -1.0 if row.wind_speed_mps is None else row.wind_speed_mps
+        if col == 4:
+            return -1.0 if row.wind_dir_corrected_deg is None else row.wind_dir_corrected_deg
+        if col == 5:
+            return row.sensor_status or ""
+        if col == 6:
+            return row.quality_code.value
+        if col == 7:
+            return -1 if row.checksum_ok is None else (1 if row.checksum_ok else 0)
+        return ""
+
+    def set_rows(self, rows: list[LookupRow]) -> None:
+        self.beginResetModel()
+        self._rows = list(rows)
+        self.endResetModel()
+
+    def clear(self) -> None:
+        self.beginResetModel()
+        self._rows.clear()
+        self.endResetModel()
+
+
+class LookupTableWidget(QWidget):
+    """Sortable, auto-scrolling Lookup Table view with SQLite paging for large sessions."""
+
+    def __init__(self, page_size: int = 1000, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._page_size = max(100, int(page_size))
+        self._current_page = 0
+        self._total_rows = 0
+        self._db_path: Optional[Path] = None
+        self._manual_paging = False
+        self._last_rendered_count = -1
+        self._build_ui()
+
+    def _build_ui(self) -> None:
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(6, 6, 6, 6)
+        layout.setSpacing(6)
+
+        bar = QHBoxLayout()
+        self.info_label = QLabel("Nessun campione LUT acquisito")
+        bar.addWidget(self.info_label)
+
+        bar.addStretch(1)
+
+        self.autoscroll_cb = QCheckBox("Scorrimento automatico")
+        self.autoscroll_cb.setChecked(True)
+        bar.addWidget(self.autoscroll_cb)
+
+        self.prev_btn = QPushButton("◀ Pag. prec.")
+        self.prev_btn.setObjectName("SecondaryBtn")
+        self.prev_btn.clicked.connect(self._prev_page)
+        bar.addWidget(self.prev_btn)
+
+        self.page_label = QLabel("Live")
+        bar.addWidget(self.page_label)
+
+        self.next_btn = QPushButton("Pag. succ. ▶")
+        self.next_btn.setObjectName("SecondaryBtn")
+        self.next_btn.clicked.connect(self._next_page)
+        bar.addWidget(self.next_btn)
+
+        self.latest_btn = QPushButton("Ultime righe")
+        self.latest_btn.setObjectName("SecondaryBtn")
+        self.latest_btn.clicked.connect(self._jump_latest)
+        bar.addWidget(self.latest_btn)
+
+        layout.addLayout(bar)
+
+        self.model = LookupTableModel(self)
+        self.proxy = QSortFilterProxyModel(self)
+        self.proxy.setSourceModel(self.model)
+        self.proxy.setSortRole(Qt.ItemDataRole.UserRole)
+
+        self.table = QTableView()
+        self.table.setModel(self.proxy)
+        self.table.setAlternatingRowColors(True)
+        self.table.setSortingEnabled(True)
+        self.table.setSelectionBehavior(QTableView.SelectionBehavior.SelectRows)
+        self.table.setEditTriggers(QTableView.EditTrigger.NoEditTriggers)
+        self.table.verticalHeader().setVisible(False)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        layout.addWidget(self.table, stretch=1)
+
+        self._update_paging_controls()
+
+    def update_preview(
+        self,
+        preview_rows: list[LookupRow],
+        *,
+        total_rows: int,
+        db_path: Optional[Path],
+    ) -> None:
+        self._total_rows = int(total_rows)
+        self._db_path = db_path
+
+        if self._manual_paging and db_path is not None and db_path.exists():
+            self._update_paging_controls()
+            return
+
+        if total_rows == self._last_rendered_count and len(preview_rows) == self.model.rowCount():
+            return
+
+        self._last_rendered_count = total_rows
+        self.model.set_rows(preview_rows)
+
+        shown = len(preview_rows)
+        if total_rows == 0:
+            self.info_label.setText("Nessun campione LUT acquisito")
+        elif total_rows > shown:
+            self.info_label.setText(
+                f"Anteprima ultime {shown} righe su {total_rows} totali (dataset completo in SQLite)"
+            )
+        else:
+            self.info_label.setText(f"Righe Lookup Table: {total_rows}")
+
+        if self.autoscroll_cb.isChecked() and self.proxy.rowCount() > 0:
+            self.table.scrollToBottom()
+        self._update_paging_controls()
+
+    def clear(self) -> None:
+        self._manual_paging = False
+        self._current_page = 0
+        self._total_rows = 0
+        self._last_rendered_count = -1
+        self._db_path = None
+        self.model.clear()
+        self.info_label.setText("Nessun campione LUT acquisito")
+        self._update_paging_controls()
+
+    def _load_db_page(self, page: int) -> None:
+        if self._db_path is None or not self._db_path.exists():
+            return
+        max_page = max(0, (self._total_rows - 1) // self._page_size)
+        page = max(0, min(page, max_page))
+        self._current_page = page
+        self._manual_paging = True
+        offset = page * self._page_size
+        rows = SessionStorage.fetch_lookup_page(self._db_path, offset=offset, limit=self._page_size)
+        self.model.set_rows(rows)
+        self.info_label.setText(
+            f"Archivio SQLite: righe {offset + 1}–{offset + len(rows)} su {self._total_rows}"
+        )
+        self._update_paging_controls()
+
+    def _prev_page(self) -> None:
+        if not self._manual_paging:
+            max_page = max(0, (self._total_rows - 1) // self._page_size)
+            self._load_db_page(max(0, max_page - 1))
+        else:
+            self._load_db_page(self._current_page - 1)
+
+    def _next_page(self) -> None:
+        self._load_db_page(self._current_page + 1)
+
+    def _jump_latest(self) -> None:
+        self._manual_paging = False
+        self._last_rendered_count = -1
+        self._update_paging_controls()
+
+    def _update_paging_controls(self) -> None:
+        has_pages = self._db_path is not None and self._total_rows > self._page_size
+        self.prev_btn.setEnabled(has_pages and (not self._manual_paging or self._current_page > 0))
+        max_page = max(0, (self._total_rows - 1) // self._page_size)
+        self.next_btn.setEnabled(has_pages and self._manual_paging and self._current_page < max_page)
+        self.latest_btn.setEnabled(self._manual_paging)
+        if self._manual_paging:
+            self.page_label.setText(f"Pag. {self._current_page + 1}/{max_page + 1}")
+        else:
+            self.page_label.setText("Anteprima Live")

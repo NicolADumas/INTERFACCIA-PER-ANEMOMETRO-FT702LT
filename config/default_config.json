@@ -1,0 +1,52 @@
+{
+  "app_version": "1.0.0",
+  "protocol_version": 1,
+  "sensor_model": "FT702LT",
+  "serial": {
+    "usb_baud": 115200,
+    "rs485_baud": 19200,
+    "rs485_alt_baud": 9600,
+    "listener_id": "01",
+    "talker_id": "WI",
+    "ready_timeout_s": 5.0,
+    "read_timeout_s": 0.1,
+    "poll_interval_ms": 200
+  },
+  "acquisition": {
+    "default_sampling_period_s": 1.0,
+    "min_sampling_period_s": 0.2,
+    "max_sampling_period_s": 3600.0,
+    "default_sampling_mode": "SNAPSHOT",
+    "direction_offset_deg": 0.0,
+    "direction_reference": "SENSOR_RELATIVE",
+    "calm_speed_threshold_mps": 0.0,
+    "stale_timeout_s": 2.0,
+    "degraded_error_threshold": 3,
+    "save_raw_by_default": true,
+    "sample_queue_maxsize": 2048,
+    "storage_queue_maxsize": 4096,
+    "live_buffer_max_seconds": 600.0,
+    "live_buffer_max_samples": 12000
+  },
+  "storage": {
+    "recordings_dir": "recordings",
+    "logs_dir": "logs",
+    "commit_interval_s": 1.0,
+    "commit_batch_size": 50,
+    "sqlite_journal_mode": "WAL",
+    "sqlite_synchronous": "NORMAL",
+    "log_max_bytes": 5242880,
+    "log_backup_count": 5
+  },
+  "gui": {
+    "refresh_rate_hz": 15,
+    "default_plot_window_s": 60,
+    "lookup_preview_limit": 2000,
+    "diagnostics_log_max_lines": 500
+  },
+  "simulation": {
+    "default_scenario": "SINUSOIDAL",
+    "default_rate_hz": 5.0,
+    "default_seed": 42
+  }
+}

@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+ENV/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Runtime data (keep directory placeholders)
+recordings/*
+!recordings/.gitkeep
+logs/*
+!logs/.gitkeep
+
+# Arduino build artifacts
+firmware/**/build/
+*.hex
+*.elf
+
+# IDE & OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
+
+# Graphify generated files
+graphify-out/
