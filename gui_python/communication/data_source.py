@@ -3,14 +3,8 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Callable, Optional
+from typing import Callable
 
-from gui_python.core.events import (
-    ConnectionStateEvent,
-    ControlEvent,
-    SampleEvent,
-    SourceErrorEvent,
-)
 from gui_python.core.models import DataSourceType
 
 

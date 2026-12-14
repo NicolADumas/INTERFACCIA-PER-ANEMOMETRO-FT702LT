@@ -66,7 +66,6 @@ if errorlevel 1 (
 echo.
 echo [OK] Setup completato con successo!
 echo Avvio GUI:          run_windows.bat
-echo Avvio Simulazione:  run_windows.bat --simulate
 echo Esecuzione test:    ".venv\Scripts\python.exe" -m pytest -v
 popd
 exit /b 0

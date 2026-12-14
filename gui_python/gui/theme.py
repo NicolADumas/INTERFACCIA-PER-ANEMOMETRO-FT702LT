@@ -23,7 +23,6 @@ COLORS = {
     "ok_green": "#22C55E",
     "warn_amber": "#F59E0B",
     "err_red": "#EF4444",
-    "sim_violet": "#A855F7",
     "muted": "#64748B",
 }
 
@@ -40,12 +39,10 @@ CONNECTION_STATE_LABELS_IT: dict[ConnectionState, tuple[str, str]] = {
 }
 
 SESSION_STATE_LABELS_IT: dict[SessionState, tuple[str, str]] = {
-    SessionState.IDLE: ("INATTIVA", COLORS["muted"]),
-    SessionState.RECORDING: ("REGISTRAZIONE", COLORS["err_red"]),
-    SessionState.FINALIZING: ("FINALIZZAZIONE", COLORS["warn_amber"]),
-    SessionState.COMPLETED: ("COMPLETATA", COLORS["ok_green"]),
-    SessionState.INTERRUPTED: ("INTERROTTA", COLORS["warn_amber"]),
-    SessionState.STORAGE_ERROR: ("ERRORE STORAGE", COLORS["err_red"]),
+    SessionState.IDLE: ("INATTIVO", COLORS["muted"]),
+    SessionState.RECORDING: ("IN CORSO", COLORS["ok_green"]),
+    SessionState.COMPLETED: ("COMPLETATO", COLORS["accent_blue"]),
+    SessionState.INTERRUPTED: ("INTERROTTO", COLORS["warn_amber"]),
 }
 
 
@@ -126,15 +123,6 @@ QFrame#CompassSubSection {{
 
 QLabel {{
     background-color: transparent;
-}}
-
-QLabel#SimBanner {{
-    background-color: #4C1D95;
-    color: #F5F3FF;
-    border: 1px solid {COLORS['sim_violet']};
-    border-radius: 4px;
-    padding: 4px 10px;
-    font-weight: 700;
 }}
 
 QLabel#WarnBanner {{

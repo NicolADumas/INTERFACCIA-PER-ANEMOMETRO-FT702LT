@@ -1,15 +1,13 @@
-"""Typed event envelopes exchanged across acquisition, storage, and GUI layers."""
+"""Typed thread-safe events exchanged between DataSource workers and AcquisitionController."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Optional
 
 from gui_python.core.models import (
     ConnectionState,
     ControlMessage,
     DataSourceType,
-    SessionState,
     WindSample,
 )
 
@@ -17,8 +15,8 @@ from gui_python.core.models import (
 @dataclass(frozen=True)
 class SampleEvent:
     sample: WindSample
-    raw_line: str
-    arduino_reset_detected: bool = False
+    raw_line: str = ""
+    arduino_reset_detected: bool = False  # Temporary until FA05 physical gate
 
 
 @dataclass(frozen=True)
@@ -30,7 +28,7 @@ class ControlEvent:
 class ConnectionStateEvent:
     state: ConnectionState
     detail: str = ""
-    source: DataSourceType = DataSourceType.HARDWARE
+    source: DataSourceType = DataSourceType.DIRECT_RS485
 
 
 @dataclass(frozen=True)
@@ -39,17 +37,3 @@ class SourceErrorEvent:
     message: str
     fatal: bool = False
     raw_line: str = ""
-
-
-@dataclass(frozen=True)
-class StorageErrorEvent:
-    session_id: str
-    message: str
-    exception_type: str = ""
-
-
-@dataclass(frozen=True)
-class SessionStateEvent:
-    session_id: Optional[str]
-    state: SessionState
-    reason: str = ""

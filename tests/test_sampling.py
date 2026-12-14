@@ -30,7 +30,7 @@ def _sample(seq: int, t_rel_s: float, t0_ns: int, speed: float | None, direction
         checksum_ok=True if valid else False,
         is_valid=valid,
         quality_code=qcode,
-        source=DataSourceType.SIMULATION,
+        source=DataSourceType.DIRECT_RS485,
     )
 
 
@@ -54,7 +54,7 @@ def test_boundary_prestart_missing_and_late_samples():
     t0_ns = 10_000_000_000
     t0_utc = datetime(2026, 12, 2, 12, 0, 0, tzinfo=timezone.utc)
     sched = SamplingScheduler(1.0, t0_ns, t0_utc)
-    rec = PeriodLookupRecorder("sess1", SamplingMode.SNAPSHOT, DataSourceType.SIMULATION)
+    rec = PeriodLookupRecorder("sess1", SamplingMode.SNAPSHOT, DataSourceType.DIRECT_RS485)
 
     # Sample at t=0.0 (pre-existing before/at start) must NOT be duplicated into interval 1
     assert sched.add_sample(_sample(1, 0.0, t0_ns, 9.9, 100)) is False
@@ -103,7 +103,7 @@ def test_interval_mean_mode_circular_and_partial_quality():
     t0_ns = 1_000_000_000
     t0_utc = datetime(2026, 12, 2, 12, 0, 0, tzinfo=timezone.utc)
     sched = SamplingScheduler(1.0, t0_ns, t0_utc)
-    rec = PeriodLookupRecorder("sess2", SamplingMode.INTERVAL_MEAN, DataSourceType.SIMULATION)
+    rec = PeriodLookupRecorder("sess2", SamplingMode.INTERVAL_MEAN, DataSourceType.DIRECT_RS485)
 
     # Interval 1: two valid samples across North (350°, 10°) + one invalid sample
     sched.add_sample(_sample(1, 0.2, t0_ns, 4.0, 350))

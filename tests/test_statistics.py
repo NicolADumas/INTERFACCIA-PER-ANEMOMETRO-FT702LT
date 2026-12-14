@@ -1,9 +1,11 @@
-"""Unit tests for WindStatistics (speed, validity, calm exclusion, online RawLogger parity)."""
+"""Unit tests for WindStatistics (speed, validity, calm exclusion, online parity)."""
 
 import pytest
 
-from gui_python.acquisition.raw_logger import RawLogger
-from gui_python.analysis.wind_statistics import compute_wind_statistics_from_samples
+from gui_python.analysis.wind_statistics import (
+    OnlineWindStatistics,
+    compute_wind_statistics_from_samples,
+)
 from gui_python.core.models import DataSourceType, QualityCode, WindSample
 
 
@@ -23,7 +25,7 @@ def _s(seq: int, speed: float | None, direction: float | None, valid: bool = Tru
         checksum_ok=True if valid else None,
         is_valid=valid,
         quality_code=qcode,
-        source=DataSourceType.SIMULATION,
+        source=DataSourceType.DIRECT_RS485,
     )
 
 
@@ -59,10 +61,10 @@ def test_calm_included_in_speed_but_excluded_from_direction():
     ]
     batch = compute_wind_statistics_from_samples(samples)
 
-    raw_logger = RawLogger()
+    online_acc = OnlineWindStatistics()
     for s in samples:
-        raw_logger.record(s)
-    online = raw_logger.get_statistics()
+        online_acc.record_sample(s)
+    online = online_acc.get_statistics()
 
     for st in (batch, online):
         assert st.n_total == 4

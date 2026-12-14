@@ -4,10 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 import logging
-import os
 from pathlib import Path
-import subprocess
-import sys
 import time
 from typing import Optional
 
@@ -21,7 +18,6 @@ from PySide6.QtGui import (
     QShowEvent,
 )
 from PySide6.QtWidgets import (
-    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -47,7 +43,6 @@ from gui_python.core.models import (
     QualityCode,
     SamplingMode,
     SessionState,
-    StatisticsSource,
 )
 from gui_python.core.preferences import (
     DEFAULT_PREFERENCES_PATH,
@@ -55,8 +50,6 @@ from gui_python.core.preferences import (
     parse_resolution_preset,
 )
 from gui_python.gui.design_system import (
-    PROFILE_LABELS_IT,
-    WINDOW_MODE_LABELS_IT,
     DesignTokens,
     DisplayApplyResult,
     DisplaySettingsSnapshot,
@@ -76,16 +69,6 @@ from gui_python.gui.widgets.measurement_panel import MeasurementPanel
 from gui_python.gui.widgets.statistics_panel import StatisticsPanel
 from gui_python.gui.widgets.wind_compass import WindCompassWidget
 from gui_python.gui.widgets.wind_speed_plot import WindSpeedPlotWidget
-from gui_python.simulation.simulated_source import SimulatedDataSource
-from gui_python.simulation.wind_generator import SimulationScenario
-from gui_python.core.health_report import build_health_report, export_health_report_json
-from gui_python.storage.exporter import (
-    ExportProfile,
-    build_default_export_filename,
-    export_full_session_bundle,
-    export_lookup_csv,
-)
-from gui_python.storage.recovery import RecoveredSessionInfo, recover_interrupted_sessions
 
 
 logger = logging.getLogger(__name__)
@@ -114,18 +97,11 @@ class MainWindow(QMainWindow):
         self,
         config: AppConfig,
         *,
-        recordings_dir: Optional[Path] = None,
         preferences_path: Optional[Path] = None,
-        auto_simulate: bool = False,
-        sim_scenario: Optional[str] = None,
-        sim_seed: Optional[int] = None,
-        sim_rate_hz: Optional[float] = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self._config = config
-        self._recordings_dir = Path(recordings_dir or config.storage.recordings_dir)
-        self._recordings_dir.mkdir(parents=True, exist_ok=True)
         self._preferences_path = (
             Path(preferences_path) if preferences_path is not None else DEFAULT_PREFERENCES_PATH
         )
@@ -169,9 +145,8 @@ class MainWindow(QMainWindow):
 
         self._controller = AcquisitionController(
             config=config,
-            recordings_dir=self._recordings_dir,
-            on_log_message=self._emit_log_from_thread,
-            on_session_alert=self._emit_alert_from_thread,
+            on_log=self._emit_log_from_thread,
+            on_alert=self._emit_alert_from_thread,
         )
 
         self._build_ui()
@@ -197,11 +172,6 @@ class MainWindow(QMainWindow):
         self._apply_initial_geometry()
         self._responsive.apply_now(force=True, use_hysteresis=False)
 
-        # Recover any sessions interrupted by an unclean shutdown
-        recovered = recover_interrupted_sessions(self._recordings_dir)
-        if recovered:
-            self._notify_recovered_sessions(recovered)
-
         # Render initial Hardware Disconnected state immediately
         self._refresh_ui()
 
@@ -211,17 +181,6 @@ class MainWindow(QMainWindow):
         self._ui_timer.setInterval(int(round(1000.0 / refresh_hz)))
         self._ui_timer.timeout.connect(self._refresh_ui)
         self._ui_timer.start()
-
-        # Explicit CLI simulation only; never auto-triggered from saved preferences or fallback
-        if auto_simulate:
-            scenario = sim_scenario or config.simulation.default_scenario
-            seed = sim_seed if sim_seed is not None else config.simulation.default_seed
-            rate = sim_rate_hz if sim_rate_hz is not None else config.simulation.default_rate_hz
-            self.connection_panel.set_simulation_mode(True, scenario=scenario, seed=seed)
-            self.connection_panel.sim_rate_spin.setValue(float(rate))
-            QTimer.singleShot(
-                150, lambda: self._connect_simulation(scenario, float(rate), int(seed))
-            )
 
     @property
     def controller(self) -> AcquisitionController:
@@ -332,9 +291,7 @@ class MainWindow(QMainWindow):
         self.tabs = QTabWidget(self._lower_widget)
         self.tabs.setMinimumHeight(110)
 
-        self.lookup_widget = LookupTableWidget(
-            page_size=min(1000, self._config.gui.lookup_preview_limit)
-        )
+        self.lookup_widget = LookupTableWidget()
         self.statistics_panel = StatisticsPanel()
         self.diagnostics_panel = DiagnosticsPanel(
             max_log_lines=self._config.gui.diagnostics_log_max_lines
@@ -357,8 +314,8 @@ class MainWindow(QMainWindow):
         self.status_profile_lbl = QLabel("Profilo: COMPACT")
         self.status_viewport_lbl = QLabel("Viewport: —")
         self.status_dpi_lbl = QLabel("Scaling: 100%")
-        self.status_source_lbl = QLabel("Sorgente: HARDWARE")
-        self.status_session_lbl = QLabel("Sessione: INATTIVA")
+        self.status_source_lbl = QLabel("Sorgente: DIRECT RS485")
+        self.status_session_lbl = QLabel("Periodo: INATTIVO")
 
         self.status_bar.addWidget(self.status_profile_lbl)
         self.status_bar.addWidget(QLabel("│"))
@@ -717,7 +674,7 @@ class MainWindow(QMainWindow):
             if self._lower_layout.indexOf(self.tabs) < 0:
                 self._lower_layout.addWidget(self.tabs, stretch=1)
             self.tabs.addTab(self.lookup_widget, "Lookup Table")
-            self.tabs.addTab(self.statistics_panel, "Statistiche ed Esportazione")
+            self.tabs.addTab(self.statistics_panel, "Statistiche")
             self.tabs.addTab(self.diagnostics_panel, "Diagnostica")
             target_idx = 0
             if prev_tab_widget is not None:
@@ -732,7 +689,7 @@ class MainWindow(QMainWindow):
             # EXTENDED (2560x1440): Lookup Table visible alongside Statistics/Diagnostics tabs
             if self._lower_layout.indexOf(self.tabs) >= 0:
                 self._lower_layout.removeWidget(self.tabs)
-            self.tabs.addTab(self.statistics_panel, "Statistiche ed Esportazione")
+            self.tabs.addTab(self.statistics_panel, "Statistiche")
             self.tabs.addTab(self.diagnostics_panel, "Diagnostica")
             target_idx = 0
             if prev_tab_widget in (self.statistics_panel, self.diagnostics_panel):
@@ -910,7 +867,6 @@ class MainWindow(QMainWindow):
     def _connect_signals(self) -> None:
         self.connection_panel.connect_hardware_requested.connect(self._connect_hardware)
         self.connection_panel.connect_direct_rs485_requested.connect(self._connect_direct_rs485)
-        self.connection_panel.connect_simulation_requested.connect(self._connect_simulation)
         self.connection_panel.stop_requested.connect(self._stop_connection)
         self.connection_panel.settings_requested.connect(self.open_display_settings_dialog)
         self.connection_panel.exit_fullscreen_requested.connect(self.exit_fullscreen)
@@ -922,17 +878,7 @@ class MainWindow(QMainWindow):
         self.measurement_panel.stop_measurement_requested.connect(self._stop_measurement)
         self.measurement_panel.reset_period_requested.connect(self._reset_period)
 
-        self.statistics_panel.export_standard_csv_requested.connect(
-            lambda: self._export_single_lut(ExportProfile.STANDARD)
-        )
-        self.statistics_panel.export_excel_it_csv_requested.connect(
-            lambda: self._export_single_lut(ExportProfile.EXCEL_IT)
-        )
-        self.statistics_panel.export_full_bundle_requested.connect(self._export_full_bundle)
-        self.statistics_panel.open_recordings_folder_requested.connect(self._open_recordings_dir)
-
         self.diagnostics_panel.send_command_requested.connect(self._send_diagnostic_cmd)
-        self.diagnostics_panel.export_report_requested.connect(self._export_diagnostic_report)
         self.tabs.currentChanged.connect(self._on_lower_tab_changed)
         self.statistics_panel.basis_combo.currentIndexChanged.connect(
             lambda: self._refresh_ui(force=True)
@@ -958,8 +904,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(
                 self,
                 "Porta COM mancante",
-                "Nessuna porta COM selezionata. Collegare Arduino Uno R3 e premere 'Aggiorna porte', "
-                "oppure selezionare manualmente la modalità Simulazione.",
+                "Nessuna porta COM selezionata. Collegare Arduino Uno R3 (legacy) e premere 'Aggiorna porte'.",
             )
             self.connection_panel.refresh_ports()
             return
@@ -985,7 +930,7 @@ class MainWindow(QMainWindow):
                 self,
                 "Porta COM mancante",
                 "Nessuna porta COM selezionata. Collegare il convertitore DSD TECH USB-RS485 "
-                "e premere 'Aggiorna porte', oppure selezionare manualmente la modalità Simulazione.",
+                "e premere 'Aggiorna porte'.",
             )
             self.connection_panel.refresh_ports()
             return
@@ -1005,24 +950,6 @@ class MainWindow(QMainWindow):
         )
         self._controller.connect_source(source)
 
-    def _connect_simulation(self, scenario_name: str, rate_hz: float, seed: int) -> None:
-        self.plot_widget.reset_origin()
-        scenario = SimulationScenario(scenario_name)
-        source = SimulatedDataSource(
-            event_queue=self._controller.event_queue,
-            scenario=scenario,
-            rate_hz=rate_hz,
-            seed=seed,
-            direction_offset_deg=self._controller.app_state.direction_offset_deg,
-            calm_threshold_mps=self._config.acquisition.calm_speed_threshold_mps,
-            on_queue_overflow=self._controller.notify_sample_queue_overflow,
-        )
-        self._controller.connect_source(
-            source,
-            simulation_scenario=scenario.value,
-            simulation_seed=seed,
-        )
-
     def _stop_connection(self) -> None:
         self._controller.stop_connection()
 
@@ -1037,13 +964,11 @@ class MainWindow(QMainWindow):
     def _on_reference_changed(self, ref_val: str) -> None:
         self._controller.set_direction_reference(DirectionReference(ref_val))
 
-    def _start_measurement(self, ts_s: float, mode_str: str, save_raw: bool) -> None:
+    def _start_measurement(self, ts_s: float, mode_str: str) -> None:
         try:
             self._controller.start_measurement(
                 sampling_period_s=ts_s,
                 sampling_mode=SamplingMode(mode_str),
-                save_raw=save_raw,
-                operator_metadata=self.measurement_panel.operator_metadata,
             )
             self.lookup_widget.clear()
         except Exception as exc:
@@ -1054,20 +979,16 @@ class MainWindow(QMainWindow):
             )
 
     def _stop_measurement(self) -> None:
-        meta = self._controller.stop_measurement(reason="USER_STOP")
-        if meta is not None:
-            self._on_log_message(
-                f"Sessione {meta.session_id} salvata in {self._controller.session_manager.current_session_dir}"
-            )
+        self._controller.stop_measurement(reason="USER_STOP")
 
     def _reset_period(self) -> None:
-        counters = self._controller.get_session_counters()
+        counters = self._controller.get_period_counters()
         if counters.state == SessionState.RECORDING or counters.n_lookup_rows > 0:
             reply = QMessageBox.question(
                 self,
                 "Conferma Reset Periodo",
-                "Vuoi azzerare l'anteprima e gli indicatori del periodo corrente?\n"
-                "(Se una misurazione è attiva verrà prima finalizzata. I file già salvati su disco NON verranno cancellati.)",
+                "Vuoi azzerare la Lookup Table temporanea e le statistiche del periodo corrente?\n"
+                "(Tutti i dati del periodo sono in RAM e verranno cancellati.)",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
             )
@@ -1077,141 +998,12 @@ class MainWindow(QMainWindow):
         self._controller.reset_measurement_period()
         self.lookup_widget.clear()
 
-    def _export_single_lut(self, profile: ExportProfile) -> None:
-        sm = self._controller.session_manager
-        db_path = sm.current_db_path
-        meta = sm.current_metadata
-        if db_path is None or meta is None or not db_path.exists():
-            QMessageBox.information(
-                self,
-                "Nessuna sessione da esportare",
-                "Avviare e acquisire una sessione di misurazione prima di esportare.",
-            )
-            return
-
-        default_name = build_default_export_filename(meta, ext="csv")
-        default_dir = sm.current_session_dir or self._recordings_dir
-        file_path, _ = QFileDialog.getSaveFileName(
-            self,
-            "Esporta Lookup Table CSV",
-            str(default_dir / default_name),
-            "File CSV (*.csv)",
-        )
-        if not file_path:
-            return
-
-        try:
-            out = export_lookup_csv(db_path, Path(file_path), profile=profile)
-            QMessageBox.information(
-                self,
-                "Esportazione completata",
-                f"Lookup Table esportata correttamente ({profile.value}):\n{out}",
-            )
-        except Exception as exc:
-            QMessageBox.critical(
-                self,
-                "Errore esportazione",
-                f"Esportazione fallita (i dati originali in SQLite sono preservati):\n{exc}",
-            )
-
-    def _export_full_bundle(self) -> None:
-        sm = self._controller.session_manager
-        db_path = sm.current_db_path
-        meta = sm.current_metadata
-        if db_path is None or meta is None or not db_path.exists():
-            QMessageBox.information(
-                self,
-                "Nessuna sessione da esportare",
-                "Nessuna sessione disponibile per l'esportazione.",
-            )
-            return
-
-        default_dir = sm.current_session_dir or self._recordings_dir
-        chosen_dir = QFileDialog.getExistingDirectory(
-            self,
-            "Seleziona cartella destinazione pacchetto completo",
-            str(default_dir),
-        )
-        if not chosen_dir:
-            return
-
-        try:
-            res = export_full_session_bundle(
-                db_path=db_path,
-                metadata=meta,
-                output_dir=Path(chosen_dir),
-                profile=ExportProfile.STANDARD,
-            )
-            files_msg = (
-                f"• LUT: {res.lookup_csv.name}\n"
-                f"• Metadati: {res.metadata_json.name}\n"
-                f"• Statistiche: {res.statistics_json.name}"
-            )
-            if res.raw_csv is not None:
-                files_msg += f"\n• Grezzi: {res.raw_csv.name}"
-            QMessageBox.information(
-                self,
-                "Esportazione pacchetto completata",
-                f"File creati in {chosen_dir}:\n{files_msg}",
-            )
-        except Exception as exc:
-            QMessageBox.critical(
-                self,
-                "Errore esportazione",
-                f"Errore durante l'esportazione (lo storage originale è preservato):\n{exc}",
-            )
-
-    def _open_recordings_dir(self) -> None:
-        target = self._controller.session_manager.current_session_dir or self._recordings_dir
-        target.mkdir(parents=True, exist_ok=True)
-        try:
-            if sys.platform.startswith("win"):
-                os.startfile(str(target))  # type: ignore[attr-defined]
-            elif sys.platform == "darwin":
-                subprocess.Popen(["open", str(target)])
-            else:
-                subprocess.Popen(["xdg-open", str(target)])
-        except Exception as exc:
-            QMessageBox.warning(self, "Apertura cartella", f"Impossibile aprire {target}: {exc}")
-
     def _send_diagnostic_cmd(self, cmd: str) -> None:
         if not self._controller.send_diagnostic_command(cmd):
             QMessageBox.information(
                 self,
                 "Comando diagnostico non inviato",
-                "Verificare che la sorgente sia connessa e che non sia in corso una registrazione.",
-            )
-
-    def _export_diagnostic_report(self) -> None:
-        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-        default_path = self._recordings_dir / f"ft702lt_diagnostic_report_{ts}.json"
-        chosen, _ = QFileDialog.getSaveFileName(
-            self,
-            "Esporta report diagnostico JSON",
-            str(default_path),
-            "JSON (*.json)",
-        )
-        if not chosen:
-            return
-        try:
-            report = build_health_report(
-                diagnostics=self._controller.get_diagnostics(),
-                counters=self._controller.get_session_counters(),
-                reconciliation=self._controller.get_reconciliation(),
-                fault_events=self._controller.get_fault_events(),
-                app_version=self._config.app_version,
-            )
-            out = export_health_report_json(report, Path(chosen))
-            QMessageBox.information(
-                self,
-                "Report diagnostico esportato",
-                f"Report diagnostico salvato in:\n{out}",
-            )
-        except Exception as exc:
-            QMessageBox.critical(
-                self,
-                "Errore esportazione report",
-                f"Impossibile esportare il report diagnostico:\n{exc}",
+                "Verificare che la sorgente Arduino sia connessa e che non sia in corso un periodo di misura.",
             )
 
     # ------------------------------------------------------------------
@@ -1219,25 +1011,20 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
 
     def _refresh_ui(self, force: bool = False) -> None:
-        # 0. Minimized window suspension (DAQ & storage continue uninterrupted in worker threads)
+        # 0. Minimized window suspension (acquisition continues uninterrupted in worker threads)
         if not force and (self._render_suspended_minimized or self.isMinimized()):
             self.gui_minimized_skipped_ticks += 1
             self.gui_skipped_ticks += 1
-            now_bucket = int(time.monotonic())
-            if now_bucket != self._last_ui_time_bucket:
-                self._last_ui_time_bucket = now_bucket
-                self._controller.check_watchdog()
             return
 
         state = self._controller.app_state
         conn_state = state.connection_state
-        sm = self._controller.session_manager
+        pm = self._controller.period_manager
         revs = self._controller.get_revisions()
         basis = self.statistics_panel.selected_basis()
 
-        # When completely disconnected and not recording, no wall-clock tick is needed!
         is_idle_disconnected = (
-            conn_state == ConnectionState.DISCONNECTED and not sm.is_recording
+            conn_state == ConnectionState.DISCONNECTED and not pm.is_recording
         )
         time_bucket = 0 if is_idle_disconnected else int(time.monotonic())
 
@@ -1250,10 +1037,6 @@ class MainWindow(QMainWindow):
             self.gui_skipped_ticks += 1
             return
 
-        # Watchdog check at most once per second while active
-        if time_bucket != self._last_ui_time_bucket and not is_idle_disconnected:
-            self._controller.check_watchdog()
-
         prev_revs = self._last_ui_revisions
         self._last_ui_revisions = revs
         self._last_ui_time_bucket = time_bucket
@@ -1261,7 +1044,7 @@ class MainWindow(QMainWindow):
         self.gui_rendered_ticks += 1
 
         diag = self._controller.get_diagnostics()
-        counters = self._controller.get_session_counters()
+        counters = self._controller.get_period_counters()
         last_sample = state.last_sample
         last_valid = state.last_valid_sample
 
@@ -1276,7 +1059,7 @@ class MainWindow(QMainWindow):
         # 2. Live Plot (revision-gated + peak-preserving downsampling)
         self.plot_widget.update_from_buffer(self._controller.live_buffer, force=force)
 
-        # 3. Compass (lock offset controls while recording; internally state-key guarded)
+        # 3. Compass (lock offset controls while measurement period is active)
         self.compass_widget.set_controls_locked(counters.state == SessionState.RECORDING)
         self.compass_widget.update_state(
             conn_state=conn_state,
@@ -1298,67 +1081,59 @@ class MainWindow(QMainWindow):
             effective_rate_hz=diag.effective_rate_hz,
         )
 
-        # 6. Lookup Table preview (ONLY when visible/active tab AND lut_rev/session changed)
+        # 6. Temporary Lookup Table (ONLY when visible/active tab AND lut_rev/period changed)
         lut_changed = force or prev_revs is None or (
             revs.lut_rev != self._last_lut_rev
-            or revs.session_rev != prev_revs.session_rev
+            or revs.period_rev != prev_revs.period_rev
         )
         if lut_changed and self._is_lower_panel_active(self.lookup_widget):
             self._last_lut_rev = revs.lut_rev
-            self.lookup_widget.update_preview(
-                sm.get_preview_rows(),
+            self.lookup_widget.update_rows(
+                pm.get_lut_rows(),
                 total_rows=counters.n_lookup_rows,
-                db_path=sm.current_db_path,
+                capacity=counters.lut_capacity,
             )
 
-        # 7. Statistics & Export availability (decoupled cadence: max 2 Hz in steady flow, instant on session/tab change)
+        # 7. Statistics (decoupled cadence: max 2 Hz in steady flow, instant on period/tab change)
         now_mono = time.monotonic()
-        session_changed = force or prev_revs is None or (revs.session_rev != prev_revs.session_rev)
-        if session_changed:
-            can_export = sm.current_db_path is not None and sm.current_db_path.exists()
-            self.statistics_panel.set_export_enabled(can_export)
-
-        stats_changed = session_changed or (revs.stats_rev != self._last_stats_rev)
+        period_changed = force or prev_revs is None or (revs.period_rev != prev_revs.period_rev)
+        stats_changed = period_changed or (revs.stats_rev != self._last_stats_rev)
         if stats_changed and self._is_lower_panel_active(self.statistics_panel):
-            if force or session_changed or (now_mono - self._last_stats_update_mono) >= 0.5:
+            if force or period_changed or (now_mono - self._last_stats_update_mono) >= 0.5:
                 self._last_stats_rev = revs.stats_rev
                 self._last_stats_update_mono = now_mono
-                stats = self._controller.get_session_statistics(basis=basis)
+                stats = self._controller.get_period_statistics(basis=basis)
                 self.statistics_panel.update_statistics(stats)
 
-        # 8. Diagnostics (decoupled cadence: max 1 Hz in nominal flow, instant on conn/session/CRITICAL/tab change)
-        conn_or_session_changed = force or prev_revs is None or (
+        # 8. Diagnostics (decoupled cadence: max 1 Hz in nominal flow, instant on conn/period/tab change)
+        conn_or_period_changed = force or prev_revs is None or (
             revs.connection_rev != prev_revs.connection_rev
-            or revs.session_rev != prev_revs.session_rev
+            or revs.period_rev != prev_revs.period_rev
         )
-        diag_changed = conn_or_session_changed or (revs.diagnostics_rev != self._last_diag_rev)
+        diag_changed = conn_or_period_changed or (revs.diagnostics_rev != self._last_diag_rev)
         if diag_changed and self._is_lower_panel_active(self.diagnostics_panel):
-            is_critical = diag.health_status.value == "CRITICAL"
-            if (
-                conn_or_session_changed
-                or is_critical
-                or (now_mono - self._last_diag_update_mono) >= 1.0
-            ):
+            if conn_or_period_changed or (now_mono - self._last_diag_update_mono) >= 1.0:
                 self._last_diag_rev = revs.diagnostics_rev
                 self._last_diag_update_mono = now_mono
-                allow_diag_cmds = (
+                allow_arduino_cmds = (
                     self._controller.is_connected_and_operational()
                     and counters.state != SessionState.RECORDING
-                    and state.source_type != DataSourceType.DIRECT_RS485
+                    and state.source_type == DataSourceType.HARDWARE
                 )
-                self.diagnostics_panel.update_diagnostics(diag, allow_commands=allow_diag_cmds)
+                self.diagnostics_panel.update_diagnostics(
+                    diag, allow_arduino_commands=allow_arduino_cmds
+                )
 
-        # 9. Status Bar permanent labels (zero-work guard avoids redundant repaints)
-        if state.source_type == DataSourceType.SIMULATION:
-            src_txt = "SIMULAZIONE"
-        elif state.source_type == DataSourceType.DIRECT_RS485:
-            src_txt = "DIRECT RS485"
-        else:
-            src_txt = "HARDWARE"
+        # 9. Status Bar permanent labels
+        src_txt = (
+            "DIRECT RS485"
+            if state.source_type == DataSourceType.DIRECT_RS485
+            else "ARDUINO (legacy)"
+        )
         src_full = f"Sorgente: {src_txt} ({conn_state.value})"
         if self.status_source_lbl.text() != src_full:
             self.status_source_lbl.setText(src_full)
-        sess_full = f"Sessione: {counters.state.value}"
+        sess_full = f"Periodo: {counters.state.value}"
         if self.status_session_lbl.text() != sess_full:
             self.status_session_lbl.setText(sess_full)
 
@@ -1462,26 +1237,13 @@ class MainWindow(QMainWindow):
     def _on_session_alert(self, title: str, message: str) -> None:
         QMessageBox.warning(self, title, message)
 
-    def _notify_recovered_sessions(self, recovered: list[RecoveredSessionInfo]) -> None:
-        lines = [
-            f"• {r.session_id}: {r.lookup_rows_preserved} righe LUT, {r.raw_rows_preserved} grezzi"
-            for r in recovered
-        ]
-        msg = (
-            "Sono state recuperate sessioni interrotte da una chiusura anomala precedente "
-            "(contrassegnate come INTERRUPTED, conservando i dati già confermati su disco):\n\n"
-            + "\n".join(lines)
-        )
-        self._on_log_message(f"Recuperate {len(recovered)} sessioni interrotte all'avvio.")
-        QTimer.singleShot(300, lambda: QMessageBox.information(self, "Recupero Sessioni", msg))
-
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
-        if self._controller.session_manager.is_recording:
+        if self._controller.period_manager.is_recording:
             reply = QMessageBox.question(
                 self,
                 "Chiusura con misurazione attiva",
-                "È in corso una misurazione. Chiudendo l'applicazione la sessione verrà "
-                "finalizzata e salvata su disco. Continuare?",
+                "È in corso un periodo di misurazione temporaneo in RAM. "
+                "Chiudendo l'applicazione i dati temporanei verranno rilasciati. Continuare?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
             )

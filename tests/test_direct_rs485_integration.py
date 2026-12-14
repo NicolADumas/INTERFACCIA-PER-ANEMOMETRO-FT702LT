@@ -1,15 +1,14 @@
-"""Comprehensive test suite for Direct USB-RS485 (DSD TECH) FT702LT integration (RS485-01..28).
+"""Comprehensive test suite for Direct USB-RS485 (DSD TECH) FT702LT integration (RS485-01..28, V1.3 RAM-only).
 
 All tests use deterministic mock serial ports (never requiring physical hardware) and
 explicitly validate protocol parsing, framing, Continuous Update (CUE/CUD), DAQ Core
-integration, SQLite persistence, CSV export, authorized reconnect, and GUI widgets.
+integration, RAM-only measurement periods, safe manual reconnect, and GUI widgets.
 """
 
 from __future__ import annotations
 
 import os
 import queue
-import sqlite3
 import threading
 import time
 from pathlib import Path
@@ -19,22 +18,20 @@ import pytest
 import serial
 
 from gui_python.acquisition.acquisition_controller import AcquisitionController
-from gui_python.acquisition.reconnect_manager import ReconnectPolicy
 from gui_python.communication.direct_rs485_source import DirectRS485DataSource
 from gui_python.communication.ft702lt_direct_protocol import (
     FT702LTStreamFramingBuffer,
     build_ft702lt_cud_command,
     build_ft702lt_cue_command,
+    build_ft702lt_wvp_frame,
     build_nmea_mwv_frame,
     effective_cu_interval_seconds,
     interval_seconds_to_cu_steps,
     parse_ft702lt_direct_frame,
     parse_nmea_mwv_frame,
 )
-from gui_python.communication.serial_protocol import build_ft702lt_wvp_frame
-from gui_python.core.clock import ManualClock
 from gui_python.core.config import AppConfig
-from gui_python.core.events import ConnectionStateEvent, ControlEvent, SampleEvent, SourceErrorEvent
+from gui_python.core.events import ControlEvent, SampleEvent
 from gui_python.core.models import (
     ConnectionState,
     DataSourceType,
@@ -42,13 +39,6 @@ from gui_python.core.models import (
     SamplingMode,
     StatisticsSource,
 )
-from gui_python.simulation.simulated_source import SimulatedDataSource, SimulationScenario
-from gui_python.storage.exporter import (
-    ExportProfile,
-    export_full_session_bundle,
-    export_lookup_csv,
-)
-from gui_python.storage.session_storage import SessionStorage
 
 
 # ---------------------------------------------------------------------------
@@ -364,9 +354,10 @@ def test_rs485_02_03_04_06_08_connect_disconnect_baud_cu_and_passive() -> None:
     assert sum(1 for e in evs2 if isinstance(e, SampleEvent) and e.sample.is_valid) == 2
 
 
-def test_rs485_05_busy_port_never_falls_back_to_simulation(tmp_path: Path) -> None:
+def test_rs485_05_busy_port_never_falls_back_to_simulation() -> None:
     """RS485-05: Busy COM port emits PORT_BUSY + ERROR and NEVER activates simulation."""
-    ctrl = AcquisitionController(AppConfig(), recordings_dir=tmp_path)
+    logs: list[str] = []
+    ctrl = AcquisitionController(AppConfig(), on_log=logs.append)
     try:
         def _busy_factory(**_kwargs: Any) -> Any:
             raise PermissionError("Access is denied on COM5 (port busy in LabVIEW)")
@@ -384,18 +375,14 @@ def test_rs485_05_busy_port_never_falls_back_to_simulation(tmp_path: Path) -> No
 
         assert ctrl.app_state.connection_state == ConnectionState.ERROR
         assert ctrl.app_state.source_type == DataSourceType.DIRECT_RS485
-        assert ctrl.app_state.source_type != DataSourceType.SIMULATION
-        faults = ctrl.get_fault_events()
-        assert any(f.code == "PORT_BUSY" for f in faults)
+        assert any("PORT_BUSY" in msg for msg in logs)
     finally:
         ctrl.shutdown()
 
 
-def test_rs485_15_16_17_18_timeout_identical_samples_timestamps_and_effective_rate(
-    tmp_path: Path,
-) -> None:
+def test_rs485_15_16_17_18_timeout_identical_samples_timestamps_and_effective_rate() -> None:
     """RS485-15, 16, 17, 18: Silence timeout, consecutive identical readings preserved, real PC timestamps & rate."""
-    ctrl = AcquisitionController(AppConfig(), recordings_dir=tmp_path)
+    ctrl = AcquisitionController(AppConfig())
     try:
         # Push 6 identical valid frames at ~20 Hz (50 ms spacing), then go silent to trigger TIMEOUT
         same_frame = b"$WIMWV,045,R,020.0,M,A*3D\r\n"
@@ -444,7 +431,6 @@ def test_rs485_15_16_17_18_timeout_identical_samples_timestamps_and_effective_ra
 
         # RS485-16: all 6 consecutive identical measurements preserved, zero duplicate drops!
         assert len(valid_buf) == 6
-        assert d.duplicate_samples == 0
         assert [s.sequence_id for s in valid_buf] == [1, 2, 3, 4, 5, 6]
         assert all(s.wind_speed_mps == pytest.approx(20.0) and s.wind_dir_raw_deg == 45 for s in valid_buf)
 
@@ -469,21 +455,10 @@ def test_rs485_15_16_17_18_timeout_identical_samples_timestamps_and_effective_ra
         ctrl.shutdown()
 
 
-def test_rs485_19_authorized_reconnect_after_unexpected_disconnect(tmp_path: Path) -> None:
-    """RS485-19: Opt-in authorized reconnect works for Direct RS485 on same COM port and forbids simulation."""
-    ctrl = AcquisitionController(AppConfig(), recordings_dir=tmp_path)
+def test_rs485_19_safe_disconnect_and_manual_reconnect() -> None:
+    """RS485-19: Unexpected USB disconnect stops safely (no auto-simulation) and allows clean manual reconnect."""
+    ctrl = AcquisitionController(AppConfig())
     try:
-        ctrl.reconnect_manager.set_policy(
-            ReconnectPolicy(
-                enabled=True,
-                initial_delay_s=0.05,
-                max_delay_s=0.2,
-                backoff_factor=2.0,
-                max_attempts=3,
-                require_same_port=True,
-            )
-        )
-
         def _drop_factory(**kwargs: Any) -> _MockSerialPort:
             return _MockSerialPort(
                 rx_chunks=[
@@ -503,51 +478,47 @@ def test_rs485_19_authorized_reconnect_after_unexpected_disconnect(tmp_path: Pat
         ctrl.connect_source(src1)
 
         deadline = time.monotonic() + 2.0
-        while time.monotonic() < deadline and not ctrl.reconnect_manager.is_pending:
+        while time.monotonic() < deadline and ctrl.app_state.connection_state not in (
+            ConnectionState.DISCONNECTED,
+            ConnectionState.ERROR,
+        ):
             time.sleep(0.02)
-        assert ctrl.reconnect_manager.is_pending is True
-        assert ctrl.reconnect_manager.authorized_port == "COM11"
-
-        # Wait backoff and reconnect with Simulation -> MUST be rejected!
-        time.sleep(0.08)
-        ok_sim, _ = ctrl.attempt_authorized_reconnect(
-            port_factory=lambda _p: SimulatedDataSource(
-                event_queue=ctrl.event_queue,
-                scenario=SimulationScenario.CONSTANT,
-                rate_hz=5.0,
-            ),
-            available_ports=["COM11"],
+        assert ctrl.app_state.connection_state in (
+            ConnectionState.DISCONNECTED,
+            ConnectionState.ERROR,
         )
-        assert ok_sim is False
+        assert ctrl.app_state.source_type == DataSourceType.DIRECT_RS485
 
-        # Reconnect with DirectRS485DataSource on exact authorized COM11 -> SUCCEEDS!
-        time.sleep(0.12)
-        ok_hw, reason = ctrl.attempt_authorized_reconnect(
-            port_factory=lambda p: DirectRS485DataSource(
-                port=p,
-                baud_rate=19200,
-                event_queue=ctrl.event_queue,
-                serial_factory=lambda **kw: _MockSerialPort(
-                    rx_chunks=[b"$WIMWV,090,R,010.0,M,A*38\r\n"], **kw
-                ),
+        # Manual reconnect on COM11 succeeds cleanly and restores LIVE state
+        src2 = DirectRS485DataSource(
+            port="COM11",
+            baud_rate=19200,
+            event_queue=ctrl.event_queue,
+            serial_factory=lambda **kw: _MockSerialPort(
+                rx_chunks=[build_nmea_mwv_frame(90, 10.0).encode("ascii")], **kw
             ),
-            available_ports=["COM11"],
         )
-        assert ok_hw is True and reason == "RECONNECTED"
+        ctrl.connect_source(src2)
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and ctrl.app_state.connection_state != ConnectionState.LIVE:
+            time.sleep(0.02)
+        assert ctrl.app_state.connection_state == ConnectionState.LIVE
+        assert ctrl.app_state.source_type == DataSourceType.DIRECT_RS485
     finally:
         ctrl.shutdown()
 
 
 # ---------------------------------------------------------------------------
-# RS485-25, RS485-26, RS485-28: SQLite Persistence, Export & Prolonged Stream
+# RS485-25, RS485-28: RAM-Only Measurement Period & Prolonged Stream
 # ---------------------------------------------------------------------------
 
 
-def test_rs485_25_26_28_sqlite_persistence_export_and_prolonged_mock_recording(
-    tmp_path: Path,
+def test_rs485_25_28_ram_only_prolonged_mock_stream_and_zero_disk_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """RS485-25, 26, 28: Authoritative SQLite (zero parallel CSV), export, and 500-frame sustained stream."""
-    ctrl = AcquisitionController(AppConfig(), recordings_dir=tmp_path)
+    """RS485-25, 28: Sustained 500-frame Direct RS485 stream in RAM with zero drops and zero disk writes."""
+    monkeypatch.chdir(tmp_path)
+    ctrl = AcquisitionController(AppConfig())
     try:
         # 500 frames @ 200 Hz (~2.5 s) -> equivalent to 100 s @ 5 Hz, mixed valid + calm + 1 invalid V
         frames: list[bytes] = []
@@ -579,63 +550,36 @@ def test_rs485_25_26_28_sqlite_persistence_export_and_prolonged_mock_recording(
         while time.monotonic() < deadline and not ctrl.is_connected_and_operational():
             time.sleep(0.01)
 
-        meta_start = ctrl.start_measurement(
+        pid = ctrl.start_measurement(
             sampling_period_s=0.2,
             sampling_mode=SamplingMode.INTERVAL_MEAN,
-            save_raw=True,
         )
-        assert meta_start.source == DataSourceType.DIRECT_RS485
+        assert pid.startswith("P_")
 
         # Wait until all 500 frames processed
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline and ctrl.get_diagnostics().total_queries < 500:
             time.sleep(0.02)
 
-        # No parallel CSV files created during active recording!
-        assert list(tmp_path.rglob("*.csv")) == []
-
-        meta_end = ctrl.stop_measurement(reason="USER_STOP")
+        counters = ctrl.stop_measurement(reason="USER_STOP")
         ctrl.stop_connection()
-        assert meta_end is not None
-        assert meta_end.source == DataSourceType.DIRECT_RS485
-        assert meta_end.rs485_baud == 19200
 
-        db_path = ctrl.session_manager.current_db_path
-        assert db_path is not None and db_path.exists()
-        ok_int, msg_int = SessionStorage.verify_integrity(db_path)
-        assert ok_int is True, msg_int
+        diag = ctrl.get_diagnostics()
+        assert diag.dropped_samples == 0
+        assert diag.total_queries == 500
+        assert diag.valid_responses == 499
+        assert diag.invalid_responses == 1
+        assert counters.n_lookup_rows >= 3
 
-        # Verify SQLite metadata, source column, and NULL arduino_ms (never fabricated!)
-        loaded_meta = SessionStorage.load_metadata(db_path)
-        assert loaded_meta is not None and loaded_meta.source == DataSourceType.DIRECT_RS485
-        conn = sqlite3.connect(str(db_path))
-        try:
-            raw_cnt, null_ard = conn.execute(
-                "SELECT COUNT(*), SUM(CASE WHEN arduino_ms IS NULL THEN 1 ELSE 0 END) "
-                "FROM raw_samples WHERE source = 'DIRECT_RS485'"
-            ).fetchone()
-            lut_cnt = conn.execute(
-                "SELECT COUNT(*) FROM lookup_rows WHERE source = 'DIRECT_RS485'"
-            ).fetchone()[0]
-        finally:
-            conn.close()
-        assert raw_cnt >= 450
-        assert null_ard == raw_cnt  # Every single row has arduino_ms=NULL!
-        assert lut_cnt >= 3
+        rows = ctrl.period_manager.get_lut_rows()
+        assert len(rows) == counters.n_lookup_rows
+        assert all(r.source == DataSourceType.DIRECT_RS485 for r in rows)
+        assert all(r.arduino_ms is None for r in rows)
 
-        rec = ctrl.get_reconciliation()
-        assert rec.dropped_sample_queue == 0
-        assert rec.dropped_storage_queue == 0
-        assert rec.raw_committed_storage == rec.raw_enqueued_storage
-
-        # RS485-26: Export STANDARD, EXCEL_IT, and full bundle cleanly
-        out_std = export_lookup_csv(db_path, tmp_path / "lut_std.csv", profile=ExportProfile.STANDARD)
-        out_it = export_lookup_csv(db_path, tmp_path / "lut_it.csv", profile=ExportProfile.EXCEL_IT)
-        bundle = export_full_session_bundle(db_path, meta_end, tmp_path / "bundle")
-        assert out_std.exists() and "DIRECT_RS485" in out_std.read_text(encoding="utf-8")
-        assert out_it.exists()
-        assert bundle.lookup_csv.exists() and bundle.metadata_json.exists() and bundle.statistics_json.exists()
-        assert bundle.raw_csv is not None and bundle.raw_csv.exists()
+        # V1.3 RAM-only guarantee: ZERO database/CSV/log files created on disk
+        assert list(tmp_path.rglob("*.sqlite3")) == []
+        assert list(tmp_path.rglob("*.csv")) == []
+        assert list(tmp_path.rglob("*.log")) == []
     finally:
         ctrl.shutdown()
 
@@ -657,26 +601,21 @@ def test_rs485_01_21_22_23_24_27_full_gui_integration_and_hardware_default(
     cfg = AppConfig()
     win = MainWindow(
         config=cfg,
-        recordings_dir=tmp_path,
         preferences_path=tmp_path / "prefs.json",
     )
     ctrl = win._controller
     try:
-        # Default startup remains Hardware (Arduino) DISCONNECTED, never Simulation!
-        assert win.connection_panel.selected_source_type == DataSourceType.HARDWARE
-        assert ctrl.app_state.connection_state == ConnectionState.DISCONNECTED
-        assert win.connection_panel.direct_rs485_container.isVisible() is False
-
-        # RS485-01: Select Direct USB-RS485 mode in ConnectionPanel
-        idx_dir = win.connection_panel.mode_combo.findData(DataSourceType.DIRECT_RS485.value)
-        assert idx_dir >= 0
-        win.connection_panel.mode_combo.setCurrentIndex(idx_dir)
-        app.processEvents()
+        # Default startup in V1.3 is Hardware Direct USB-RS485 DISCONNECTED, never Simulation!
         assert win.connection_panel.selected_source_type == DataSourceType.DIRECT_RS485
+        assert ctrl.app_state.connection_state == ConnectionState.DISCONNECTED
         assert win.connection_panel.rs485_baud_combo.currentData() == 19200
         assert win.connection_panel.cu_enable_checkbox.isChecked() is False
 
-        # Verify signal emission with chosen COM, baud, CU, interval
+        # RS485-01: Verify Direct USB-RS485 mode selector & signal emission with chosen COM, baud, CU, interval
+        idx_dir = win.connection_panel.mode_combo.findData(DataSourceType.DIRECT_RS485.value)
+        assert idx_dir == 0
+        win.connection_panel.mode_combo.setCurrentIndex(idx_dir)
+        app.processEvents()
         emitted: list[tuple[str, int, bool, float]] = []
         win.connection_panel.connect_direct_rs485_requested.connect(
             lambda p, b, c, iv: emitted.append((p, b, c, iv))
@@ -716,7 +655,6 @@ def test_rs485_01_21_22_23_24_27_full_gui_integration_and_hardware_default(
         ctrl.start_measurement(
             sampling_period_s=0.2,
             sampling_mode=SamplingMode.INTERVAL_MEAN,
-            save_raw=True,
         )
 
         # Let stream populate plot, compass, stats, LUT, diagnostics
@@ -740,7 +678,7 @@ def test_rs485_01_21_22_23_24_27_full_gui_integration_and_hardware_default(
         assert "---°" not in win.compass_widget.numeric_dir_label.text()
 
         # RS485-23: StatisticsPanel updated with valid mean wind speed
-        stats = ctrl.get_session_statistics(StatisticsSource.RAW_VALID)
+        stats = ctrl.get_period_statistics(StatisticsSource.RAW_VALID)
         assert stats.n_valid >= 10
         assert 12.0 <= float(stats.speed_mean_mps) <= 15.5
 

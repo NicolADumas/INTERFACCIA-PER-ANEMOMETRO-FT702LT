@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Optional
 
 from gui_python.core.clock import format_utc_iso
 from gui_python.core.models import WindSample

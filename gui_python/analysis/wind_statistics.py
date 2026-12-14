@@ -1,13 +1,16 @@
-"""Experimental wind speed and direction statistics for a measurement period."""
+"""Experimental wind speed and direction statistics (batch and O(1) online)."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, asdict
+import math
+import threading
 from typing import Any, Iterable, Optional, Sequence
 
 import numpy as np
 
 from gui_python.analysis.circular_statistics import (
+    DEFAULT_RESULTANT_EPSILON,
     compute_circular_statistics,
     compute_vector_mean_wind,
 )
@@ -56,6 +59,174 @@ class WindStatistics:
         d = asdict(self)
         d["source_basis"] = self.source_basis.value
         return d
+
+
+class OnlineWindStatistics:
+    """Constant-memory O(1) cumulative statistics accumulator (Welford + circular/vector).
+
+    Maintains exact cumulative statistics over the entire active measurement period
+    even after older samples exit the fixed-size plot ring buffer or 2,000-row LUT FIFO.
+    Used independently for RAW valid samples and Lookup Table rows.
+    """
+
+    def __init__(self, source_basis: StatisticsSource = StatisticsSource.RAW_VALID) -> None:
+        self._source_basis = source_basis
+        self._lock = threading.Lock()
+        self.reset()
+
+    @property
+    def source_basis(self) -> StatisticsSource:
+        return self._source_basis
+
+    def reset(self) -> None:
+        with self._lock:
+            self._n_total = 0
+            self._n_valid = 0
+            self._n_invalid = 0
+            self._n_calm = 0
+            self._last_valid_speed: Optional[float] = None
+
+            # Welford online accumulators for linear wind speed statistics
+            self._mean = 0.0
+            self._m2 = 0.0
+            self._min_speed: Optional[float] = None
+            self._max_speed: Optional[float] = None
+
+            # Circular & speed-weighted vector accumulators (excluding invalid and CALM)
+            self._n_dir = 0
+            self._sum_sin = 0.0
+            self._sum_cos = 0.0
+            self._sum_u = 0.0
+            self._sum_v = 0.0
+
+    def record_sample(self, sample: WindSample) -> None:
+        self._record_values(
+            is_valid=sample.is_valid,
+            speed_mps=sample.wind_speed_mps,
+            dir_corrected_deg=sample.wind_dir_corrected_deg,
+            is_calm=(sample.quality_code == QualityCode.CALM),
+        )
+
+    def record_lookup_row(self, row: LookupRow) -> None:
+        self._record_values(
+            is_valid=row.is_valid,
+            speed_mps=row.wind_speed_mps,
+            dir_corrected_deg=row.wind_dir_corrected_deg,
+            is_calm=(row.quality_code == QualityCode.CALM),
+        )
+
+    def _record_values(
+        self,
+        *,
+        is_valid: bool,
+        speed_mps: Optional[float],
+        dir_corrected_deg: Optional[float],
+        is_calm: bool,
+    ) -> None:
+        with self._lock:
+            self._n_total += 1
+            if not is_valid or speed_mps is None:
+                self._n_invalid += 1
+                return
+
+            spd = float(speed_mps)
+            self._n_valid += 1
+            self._last_valid_speed = spd
+
+            if self._min_speed is None or spd < self._min_speed:
+                self._min_speed = spd
+            if self._max_speed is None or spd > self._max_speed:
+                self._max_speed = spd
+
+            # Welford online mean & variance update
+            delta = spd - self._mean
+            self._mean += delta / self._n_valid
+            self._m2 += delta * (spd - self._mean)
+
+            if is_calm:
+                self._n_calm += 1
+            elif dir_corrected_deg is not None:
+                rad = math.radians(float(dir_corrected_deg))
+                s_val = math.sin(rad)
+                c_val = math.cos(rad)
+                self._n_dir += 1
+                self._sum_sin += s_val
+                self._sum_cos += c_val
+                self._sum_u += spd * s_val
+                self._sum_v += spd * c_val
+
+    def get_statistics(
+        self, resultant_epsilon: float = DEFAULT_RESULTANT_EPSILON
+    ) -> WindStatistics:
+        with self._lock:
+            n_total = self._n_total
+            n_valid = self._n_valid
+            n_invalid = self._n_invalid
+            n_calm = self._n_calm
+            valid_pct = (100.0 * n_valid / n_total) if n_total > 0 else None
+
+            if n_valid == 0:
+                speed_mean = speed_min = speed_max = speed_std = None
+            else:
+                speed_mean = self._mean
+                speed_min = self._min_speed
+                speed_max = self._max_speed
+                speed_std = math.sqrt(self._m2 / (n_valid - 1)) if n_valid >= 2 else None
+
+            if self._n_dir == 0:
+                mean_dir = r_val = circ_std = vec_dir = vec_spd = None
+                dir_indet = vec_indet = True
+            else:
+                s_mean = self._sum_sin / self._n_dir
+                c_mean = self._sum_cos / self._n_dir
+                r = min(max(math.hypot(s_mean, c_mean), 0.0), 1.0)
+                r_val = r
+                if r <= resultant_epsilon:
+                    mean_dir = circ_std = None
+                    dir_indet = True
+                else:
+                    md = math.degrees(math.atan2(s_mean, c_mean)) % 360.0
+                    mean_dir = 0.0 if math.isclose(md, 360.0, abs_tol=1e-9) else md
+                    circ_std = (
+                        0.0
+                        if r >= 1.0
+                        else math.degrees(math.sqrt(max(0.0, -2.0 * math.log(r))))
+                    )
+                    dir_indet = False
+
+                u_mean = self._sum_u / self._n_dir
+                v_mean = self._sum_v / self._n_dir
+                vmag = math.hypot(u_mean, v_mean)
+                vec_spd = vmag
+                if vmag <= resultant_epsilon:
+                    vec_dir = None
+                    vec_indet = True
+                else:
+                    vd = math.degrees(math.atan2(u_mean, v_mean)) % 360.0
+                    vec_dir = 0.0 if math.isclose(vd, 360.0, abs_tol=1e-9) else vd
+                    vec_indet = False
+
+            return WindStatistics(
+                source_basis=self._source_basis,
+                n_total=n_total,
+                n_valid=n_valid,
+                n_invalid=n_invalid,
+                n_calm=n_calm,
+                valid_percent=valid_pct,
+                last_valid_speed_mps=self._last_valid_speed,
+                speed_mean_mps=speed_mean,
+                speed_min_mps=speed_min,
+                speed_max_mps=speed_max,
+                speed_std_mps=speed_std,
+                n_direction_samples=self._n_dir,
+                mean_direction_deg=mean_dir,
+                direction_resultant=r_val,
+                circular_std_deg=circ_std,
+                direction_indeterminate=dir_indet,
+                vector_mean_direction_deg=vec_dir,
+                vector_mean_speed_mps=vec_spd,
+                vector_direction_indeterminate=vec_indet,
+            )
 
 
 def compute_wind_statistics_from_samples(

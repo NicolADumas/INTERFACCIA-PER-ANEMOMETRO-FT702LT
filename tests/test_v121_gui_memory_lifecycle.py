@@ -26,15 +26,12 @@ from gui_python.core.models import (
     LookupRow,
     QualityCode,
     SamplingMode,
-    SessionMetadata,
-    SessionState,
     WindSample,
 )
 from gui_python.gui.main_window import MainWindow
 from gui_python.gui.widgets.lookup_table import LookupTableWidget
 from gui_python.gui.widgets.wind_speed_plot import WindSpeedPlotWidget
-from gui_python.simulation.simulated_source import SimulatedDataSource, SimulationScenario
-from gui_python.storage.session_storage import SessionStorage
+from tests.helpers.mock_rs485 import make_mock_direct_rs485_source
 
 
 @pytest.fixture(scope="module")
@@ -57,7 +54,7 @@ def _sample(seq: int, t_s: float, speed: float | None, direction: int | None, va
         checksum_ok=True if valid else False,
         is_valid=valid,
         quality_code=QualityCode.VALID if valid else QualityCode.SENSOR_ERROR,
-        source=DataSourceType.SIMULATION,
+        source=DataSourceType.DIRECT_RS485,
     )
 
 
@@ -86,7 +83,7 @@ def _lut(idx: int, session_id: str = "S_C04") -> LookupRow:
         speed_max_mps=8.5,
         speed_std_mps=0.4,
         direction_resultant=0.98,
-        source=DataSourceType.SIMULATION,
+        source=DataSourceType.DIRECT_RS485,
     )
 
 
@@ -130,50 +127,32 @@ def _win32_handles_and_mem() -> tuple[int, float, float]:
 # =====================================================================
 
 
-def test_c04_lut_autoscroll_manual_paging_and_extended_dataset_pagination(
-    qapp: QApplication, tmp_path: Path
+def test_c04_lut_ram_fifo_eviction_and_zero_redundant_reset(
+    qapp: QApplication,
 ) -> None:
-    """GUIOPT-01..06: Incremental append, no-op without new rows, autoscroll vs manual paging on 2500 rows."""
-    sess_dir = tmp_path / "sess_lut_page"
-    meta = SessionMetadata(
-        session_id="S_PAGE",
-        start_time_utc="2026-12-04T12:00:00.000Z",
-        sampling_period_s=1.0,
-        session_state=SessionState.RECORDING,
-    )
-    st = SessionStorage(session_dir=sess_dir, metadata=meta, queue_maxsize=4096, commit_batch_size=250)
-    st.start()
-    for i in range(1, 2501):
-        st.enqueue_lookup_row(_lut(i, session_id="S_PAGE"))
-    st.close(meta)
-
-    w = LookupTableWidget(page_size=500)
+    """GUIOPT-01..06: Incremental RAM FIFO sync, no-op without new rows, clear eviction counter at >2,000 rows."""
+    w = LookupTableWidget()
     try:
-        preview = [_lut(i, session_id="S_PAGE") for i in range(2001, 2501)]
-        w.update_preview(preview, total_rows=2500, db_path=st.db_path)
-        assert w.model.rowCount() == 500
+        fifo_rows = [_lut(i, session_id="P_FIFO") for i in range(501, 2501)]
+        w.update_rows(fifo_rows, total_rows=2500, capacity=2000)
+        assert w.model.rowCount() == 2000
         assert "2500" in w.info_label.text()
+        assert "2000" in w.info_label.text()
+        assert "500" in w.info_label.text()
 
-        # Identical update is a no-op (zero reset)
+        # Identical update is a no-op (zero modelReset)
         resets = []
         w.model.modelReset.connect(lambda: resets.append(1))
-        w.update_preview(preview, total_rows=2500, db_path=st.db_path)
+        w.update_rows(fifo_rows, total_rows=2500, capacity=2000)
         assert len(resets) == 0
 
-        # Manual paging loads page 0 (rows 1..500) from SQLite and is NOT overwritten by live preview
-        w._load_db_page(0)
-        assert w._manual_paging is True
-        assert w.model.rowCount() == 500
-        assert w.model._rows[0].sample_index == 1
-        assert w.model._rows[-1].sample_index == 500
-
-        w.update_preview(preview, total_rows=2505, db_path=st.db_path)
-        assert w.model._rows[0].sample_index == 1  # manual consultation preserved!
-
-        # Page 4 -> rows 2001..2500
-        w._load_db_page(4)
-        assert w.model._rows[0].sample_index == 2001
-        assert w.model._rows[-1].sample_index == 2500
+        # Slide FIFO by 1 row (evict oldest 501, append 2501) -> stays 2000 rows, zero full modelReset
+        fifo_next = fifo_rows[1:] + [_lut(2501, session_id="P_FIFO")]
+        w.update_rows(fifo_next, total_rows=2501, capacity=2000)
+        assert w.model.rowCount() == 2000
+        assert w.model._rows[0].sample_index == 502
+        assert w.model._rows[-1].sample_index == 2501
+        assert len(resets) == 0
     finally:
         w.close()
 
@@ -294,33 +273,32 @@ def test_c05_ring_buffer_empty_full_wrap_concurrent_and_10m_bounded() -> None:
     assert growth_mb <= 1.0, f"10M ring-buffer growth exceeded 1 MB: {growth_mb:.3f} MB"
 
 
-def test_c05_100_recording_start_stop_cycles_and_native_resource_stability(tmp_path: Path) -> None:
+def test_c05_100_recording_start_stop_cycles_and_native_resource_stability() -> None:
     """MEM-07..15: 100 measurement start/stop cycles preserve thread/handle/RAM stability."""
     cfg = AppConfig()
-    cfg.storage.commit_interval_s = 0.05
-    ctrl = AcquisitionController(cfg, recordings_dir=tmp_path)
+    ctrl = AcquisitionController(cfg)
     try:
-        src = SimulatedDataSource(
-            event_queue=ctrl.event_queue,
-            scenario=SimulationScenario.CONSTANT,
+        src = make_mock_direct_rs485_source(
+            ctrl.event_queue,
+            port="COM_CYC",
             rate_hz=20.0,
-            seed=7,
+            profile="CONSTANT",
         )
-        ctrl.connect_source(src, simulation_scenario="CONSTANT", simulation_seed=7)
+        ctrl.connect_source(src)
         dl = time.monotonic() + 2.0
         while time.monotonic() < dl and ctrl.app_state.connection_state != ConnectionState.LIVE:
             time.sleep(0.02)
 
         # Warm-up 5 cycles before capturing resource baseline
         for _ in range(5):
-            ctrl.start_measurement(sampling_period_s=0.5, sampling_mode=SamplingMode.SNAPSHOT, save_raw=False)
+            ctrl.start_measurement(sampling_period_s=0.5, sampling_mode=SamplingMode.SNAPSHOT)
             ctrl.stop_measurement()
 
         t_base = threading.active_count()
         h_base, ws_base, priv_base = _win32_handles_and_mem()
 
         for _ in range(100):
-            ctrl.start_measurement(sampling_period_s=0.5, sampling_mode=SamplingMode.SNAPSHOT, save_raw=False)
+            ctrl.start_measurement(sampling_period_s=0.5, sampling_mode=SamplingMode.SNAPSHOT)
             ctrl.stop_measurement()
 
         time.sleep(0.1)
@@ -340,7 +318,7 @@ def test_c05_repeated_dialog_open_close_and_minimize_restore_no_widget_leak(
 ) -> None:
     """MEM-10..15: Repeated DisplaySettingsDialog open/close & minimize/restore leak 0 QWidgets."""
     cfg = AppConfig()
-    win = MainWindow(cfg, recordings_dir=tmp_path / "rec", preferences_path=tmp_path / "prefs.json")
+    win = MainWindow(cfg, preferences_path=tmp_path / "prefs.json")
     try:
         win.show()
         qapp.processEvents()

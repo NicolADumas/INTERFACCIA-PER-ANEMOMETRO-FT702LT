@@ -1,4 +1,4 @@
-"""Experimental statistics panel and CSV/JSON export controls with scroll support (V1.1)."""
+"""Experimental statistics panel with scroll support (V1.3 RAM-only, no exports)."""
 
 from __future__ import annotations
 
@@ -11,7 +11,6 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
-    QPushButton,
     QScrollArea,
     QVBoxLayout,
     QWidget,
@@ -30,13 +29,9 @@ def _fmt(val: float | None, digits: int = 2, unit: str = "") -> str:
 
 
 class StatisticsPanel(QWidget):
-    """Displays speed + circular directional statistics and triggers atomic exports."""
+    """Displays cumulative linear, circular, and vector wind statistics for the active period."""
 
     basis_changed = Signal(str)
-    export_standard_csv_requested = Signal()
-    export_excel_it_csv_requested = Signal()
-    export_full_bundle_requested = Signal()
-    open_recordings_folder_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -56,48 +51,22 @@ class StatisticsPanel(QWidget):
         root.setContentsMargins(8, 8, 8, 8)
         root.setSpacing(8)
 
-        # Row 1: Basis selector + Open folder
+        # Row 1: Statistics basis selector
         basis_row = QHBoxLayout()
         basis_row.setSpacing(8)
         basis_row.addWidget(QLabel("Base di calcolo statistiche:"))
         self.basis_combo = QComboBox()
-        self.basis_combo.setMinimumWidth(230)
+        self.basis_combo.setMinimumWidth(240)
         self.basis_combo.addItem(
-            "Dati grezzi validi del periodo (default)", StatisticsSource.RAW_VALID.value
+            "Campioni grezzi validi del periodo (default)", StatisticsSource.RAW_VALID.value
         )
-        self.basis_combo.addItem("Righe Lookup Table", StatisticsSource.LOOKUP_TABLE.value)
+        self.basis_combo.addItem("Righe Lookup Table del periodo", StatisticsSource.LOOKUP_TABLE.value)
         self.basis_combo.currentIndexChanged.connect(
             lambda: self.basis_changed.emit(str(self.basis_combo.currentData()))
         )
         basis_row.addWidget(self.basis_combo)
         basis_row.addStretch(1)
-
-        self.open_dir_btn = QPushButton("Apri cartella registrazioni")
-        self.open_dir_btn.setObjectName("SecondaryBtn")
-        self.open_dir_btn.clicked.connect(self.open_recordings_folder_requested.emit)
-        basis_row.addWidget(self.open_dir_btn)
         root.addLayout(basis_row)
-
-        # Row 2: Export actions (separate row so labels are never truncated at 1280x720 / 150% DPI)
-        export_row = QHBoxLayout()
-        export_row.setSpacing(8)
-
-        self.export_std_btn = QPushButton("Esporta LUT CSV (UTF-8)")
-        self.export_std_btn.clicked.connect(self.export_standard_csv_requested.emit)
-        export_row.addWidget(self.export_std_btn)
-
-        self.export_it_btn = QPushButton("Esporta CSV Excel IT (; ,)")
-        self.export_it_btn.setObjectName("SecondaryBtn")
-        self.export_it_btn.clicked.connect(self.export_excel_it_csv_requested.emit)
-        export_row.addWidget(self.export_it_btn)
-
-        self.export_bundle_btn = QPushButton("Esporta Pacchetto Completo")
-        self.export_bundle_btn.setObjectName("SuccessBtn")
-        self.export_bundle_btn.clicked.connect(self.export_full_bundle_requested.emit)
-        export_row.addWidget(self.export_bundle_btn)
-
-        export_row.addStretch(1)
-        root.addLayout(export_row)
 
         # Stats grid: Speed group + Direction group (adapts LeftToRight vs TopToBottom per profile)
         self._cards_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight)
@@ -135,8 +104,9 @@ class StatisticsPanel(QWidget):
         root.addLayout(cards)
 
         self.note_label = QLabel(
-            "Nota metrologica: la direzione media circolare esclude campioni invalidi e condizioni di calma (0.0 m/s). "
-            "La velocità massima registrata non equivale a una raffica meteorologica standardizzata senza finestra dedicata."
+            "Nota metrologica: le statistiche sono cumulative sull'intero periodo di misura corrente "
+            "(memoria costante O(1), anche oltre le 2000 righe FIFO della Lookup Table). "
+            "La direzione media circolare esclude campioni invalidi e condizioni di calma (0.0 m/s)."
         )
         self.note_label.setWordWrap(True)
         self.note_label.setStyleSheet(f"color: {COLORS['text_secondary']}; font-size: 11px;")
@@ -163,25 +133,9 @@ class StatisticsPanel(QWidget):
             else QBoxLayout.Direction.TopToBottom
         )
         self._cards_layout.setSpacing(tokens.widget_spacing)
-        for btn in (
-            self.export_std_btn,
-            self.export_it_btn,
-            self.export_bundle_btn,
-            self.open_dir_btn,
-        ):
-            btn.setMinimumHeight(tokens.button_min_height)
 
     def selected_basis(self) -> StatisticsSource:
         return StatisticsSource(str(self.basis_combo.currentData()))
-
-    def set_export_enabled(self, enabled: bool) -> None:
-        flag = bool(enabled)
-        if getattr(self, "_last_export_enabled", None) == flag:
-            return
-        self._last_export_enabled = flag
-        self.export_std_btn.setEnabled(flag)
-        self.export_it_btn.setEnabled(flag)
-        self.export_bundle_btn.setEnabled(flag)
 
     def update_statistics(self, stats: WindStatistics) -> bool:
         key = (

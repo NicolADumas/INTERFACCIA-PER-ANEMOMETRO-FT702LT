@@ -43,6 +43,7 @@ from gui_python.gui.design_system import (
     select_layout_profile,
 )
 from gui_python.gui.main_window import MainWindow
+from tests.helpers.mock_rs485 import make_mock_direct_rs485_source
 from gui_python.gui.theme import build_stylesheet
 from gui_python.core.models import (
     ConnectionState,
@@ -66,16 +67,11 @@ def _create_window(
     tmp_path: Path,
     *,
     prefs_path: Path | None = None,
-    auto_simulate: bool = False,
 ) -> MainWindow:
     cfg = AppConfig()
-    cfg.storage.recordings_dir = str(tmp_path / "recordings")
-    cfg.storage.database_filename = "ft702lt_rda_test.db"
     win = MainWindow(
         config=cfg,
-        recordings_dir=tmp_path / "recordings",
         preferences_path=prefs_path or (tmp_path / "gui_prefs.json"),
-        auto_simulate=auto_simulate,
     )
     win.show()
     qapp.processEvents()
@@ -123,7 +119,7 @@ def _make_sample(idx: int, elapsed_s: float, speed: float, direction: float) -> 
         sensor_status_code=0,
         checksum_valid=True,
         quality=QualityCode.VALID,
-        source_type=DataSourceType.SIMULATED,
+        source_type=DataSourceType.DIRECT_RS485,
     )
 
 
@@ -444,7 +440,7 @@ def test_all_widgets_responsive_adaptation_across_five_profiles(
         assert win.measurement_panel.isVisible()
         assert win.status_bar.isVisible()
         assert expected_profile.value in win.status_profile_lbl.text()
-        assert "HARDWARE" in win.status_source_lbl.text()
+        assert "DIRECT RS485" in win.status_source_lbl.text()
 
         # WIDGET-03, WIDGET-10: WindSpeedPlotWidget readable, X>=0, Y>=0
         x_min, x_max = win.plot_widget.get_x_range()
@@ -592,7 +588,7 @@ def test_preferences_per_profile_splitters_legacy_corrupt_and_hardware_startup(q
         assert win2.plot_widget.manual_max_speed_mps == pytest.approx(42.5, abs=1e-6)
         assert win2.plot_widget.autoscale_y is False
         # PREF-07: Always starts in Hardware disconnected mode
-        assert win2.connection_panel.mode_combo.currentData() == "HARDWARE"
+        assert win2.connection_panel.mode_combo.currentData() == "DIRECT_RS485"
         assert win2.controller.app_state.connection_state == ConnectionState.DISCONNECTED
     finally:
         _close_window(qapp, win2)
@@ -661,9 +657,12 @@ def test_responsive_performance_zero_churn_zero_signal_dup_and_live_recording(qa
         assert win.qss_apply_count == qss_before
         assert win.responsive_controller.apply_count == applies_before
 
-        # PERF-07 & PERF-08: Active simulated acquisition + recording with live profile changes
-        # MUST NOT lose samples or break LUT / SQLite session
-        win._connect_simulation("CONSTANT", 10.0, 42)
+        # PERF-07 & PERF-08: Active mock Direct RS485 acquisition + RAM measurement with live profile changes
+        win.controller.connect_source(
+            make_mock_direct_rs485_source(
+                win.controller.event_queue, port="COM_RDA", rate_hz=10.0, profile="CONSTANT"
+            )
+        )
         t_wait = time.monotonic() + 2.5
         while (
             time.monotonic() < t_wait
@@ -673,7 +672,7 @@ def test_responsive_performance_zero_churn_zero_signal_dup_and_live_recording(qa
             time.sleep(0.02)
         assert win.controller.app_state.connection_state == ConnectionState.LIVE
 
-        win._start_measurement(0.2, SamplingMode.SNAPSHOT.value, True)
+        win._start_measurement(0.2, SamplingMode.SNAPSHOT.value)
         # Transition across all 5 profiles WHILE actively recording!
         for w, h in ((1280, 720), (1920, 1080), (2560, 1440), (3840, 2160), (1600, 900)):
             win.resize(w, h)
@@ -688,18 +687,11 @@ def test_responsive_performance_zero_churn_zero_signal_dup_and_live_recording(qa
         win._stop_connection()
         qapp.processEvents()
 
-        db_path = win.controller.session_manager.current_db_path
-        assert db_path is not None and db_path.exists()
-        with sqlite3.connect(db_path) as conn:
-            lut_indices = [
-                r[0]
-                for r in conn.execute(
-                    "SELECT sample_index FROM lookup_rows ORDER BY sample_index"
-                ).fetchall()
-            ]
-            raw_count = int(conn.execute("SELECT COUNT(*) FROM raw_samples").fetchone()[0])
+        lut_rows = win.controller.period_manager.get_lut_rows()
+        lut_indices = [r.sample_index for r in lut_rows]
+        counters = win.controller.get_period_counters()
         assert len(lut_indices) >= 3
-        assert raw_count >= 5
+        assert counters.n_raw_samples >= 5
         # Sample indices strictly sequential without gaps
         assert lut_indices == list(range(lut_indices[0], lut_indices[0] + len(lut_indices)))
     finally:
@@ -775,7 +767,7 @@ def test_matrix_32_resolution_dpi_headless_geometry(
             assert win.current_layout_profile == expected_profile
 
         # Hardware disconnected startup invariant
-        assert win.connection_panel.mode_combo.currentData() == "HARDWARE"
+        assert win.connection_panel.mode_combo.currentData() == "DIRECT_RS485"
         assert win.controller.app_state.connection_state == ConnectionState.DISCONNECTED
 
         # Plot time origin >= 0
@@ -819,11 +811,11 @@ from PySide6.QtWidgets import QApplication
 from gui_python.core.config import AppConfig
 from gui_python.core.models import ConnectionState
 from gui_python.gui.main_window import MainWindow
+from tests.helpers.mock_rs485 import make_mock_direct_rs485_source
 
 app = QApplication([])
 cfg = AppConfig()
-cfg.storage.recordings_dir = r"{str(tmp_path / 'rec')}"
-win = MainWindow(config=cfg, recordings_dir=Path(r"{str(tmp_path / 'rec')}"), preferences_path=Path(r"{str(tmp_path / 'p.json')}"))
+win = MainWindow(config=cfg, preferences_path=Path(r"{str(tmp_path / 'p.json')}"))
 win.resize(1920, 1080)
 win.show()
 win.flush_responsive_layout(use_hysteresis=False)

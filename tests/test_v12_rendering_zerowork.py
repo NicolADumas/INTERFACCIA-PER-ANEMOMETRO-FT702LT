@@ -16,17 +16,15 @@ from gui_python.core.config import AppConfig
 from gui_python.core.models import (
     ConnectionState,
     DataSourceType,
-    DiagnosticsSnapshot,
-    HealthStatus,
     LookupRow,
     QualityCode,
-    SamplingMode,
     WindSample,
 )
 from gui_python.gui.main_window import MainWindow
 from gui_python.gui.widgets.lookup_table import LookupTableModel
 from gui_python.gui.widgets.wind_compass import CompassDialCanvas, WindCompassWidget
 from gui_python.gui.widgets.wind_speed_plot import WindSpeedPlotWidget
+from tests.helpers.mock_rs485 import make_mock_direct_rs485_source
 
 
 @pytest.fixture(scope="module")
@@ -52,7 +50,7 @@ def _sample(seq: int, speed: float, direction: int, mono_ns: int) -> WindSample:
         checksum_ok=True,
         is_valid=True,
         quality_code=QualityCode.VALID,
-        source=DataSourceType.SIMULATION,
+        source=DataSourceType.DIRECT_RS485,
     )
 
 
@@ -81,7 +79,7 @@ def _lut(idx: int) -> LookupRow:
         speed_max_mps=7.0,
         speed_std_mps=0.5,
         direction_resultant=1.0,
-        source=DataSourceType.SIMULATION,
+        source=DataSourceType.DIRECT_RS485,
     )
 
 
@@ -191,7 +189,6 @@ def test_p06_mainwindow_idle_zero_work_and_minimized_suspension(qapp: QApplicati
     cfg = AppConfig()
     win = MainWindow(
         cfg,
-        recordings_dir=tmp_path / "rec",
         preferences_path=tmp_path / "prefs.json",
     )
     try:
@@ -208,8 +205,10 @@ def test_p06_mainwindow_idle_zero_work_and_minimized_suspension(qapp: QApplicati
         assert win.gui_rendered_ticks == rendered_initial
         assert win.gui_skipped_ticks >= skipped_initial + 50
 
-        # Simulate active acquisition while window is minimized -> DAQ runs, GUI rendering suspended!
-        win._connect_simulation("CONSTANT", 10.0, 123)
+        # Active acquisition while window is minimized -> DAQ runs, GUI rendering suspended!
+        win.controller.connect_source(
+            make_mock_direct_rs485_source(win.controller.event_queue, port="COM_MIN", rate_hz=10.0)
+        )
         time.sleep(0.35)
         win._render_suspended_minimized = True
         min_skipped_before = win.gui_minimized_skipped_ticks
@@ -236,7 +235,6 @@ def test_p06_hidden_tab_suspension_and_immediate_resync(qapp: QApplication, tmp_
     cfg = AppConfig()
     win = MainWindow(
         cfg,
-        recordings_dir=tmp_path / "rec_tab",
         preferences_path=tmp_path / "prefs_tab.json",
     )
     try:
@@ -253,7 +251,9 @@ def test_p06_hidden_tab_suspension_and_immediate_resync(qapp: QApplication, tmp_
         win.tabs.setCurrentIndex(lut_idx)
         diag_renders_before = win.diagnostics_panel.rendered_updates
 
-        win._connect_simulation("CONSTANT", 15.0, 5)
+        win.controller.connect_source(
+            make_mock_direct_rs485_source(win.controller.event_queue, port="COM_TAB", rate_hz=15.0)
+        )
         time.sleep(0.35)
         win._refresh_ui()
         win._refresh_ui()

@@ -37,6 +37,7 @@ from gui_python.gui.design_system import (
     get_design_tokens,
 )
 from gui_python.gui.main_window import MainWindow
+from tests.helpers.mock_rs485 import make_mock_direct_rs485_source
 from gui_python.gui.widgets.display_settings_dialog import (
     DisplayConfirmDialog,
     DisplaySettingsDialog,
@@ -93,13 +94,9 @@ def _create_window(
     prefs_path: Path | None = None,
 ) -> MainWindow:
     cfg = AppConfig()
-    cfg.storage.recordings_dir = str(tmp_path / "recordings")
-    cfg.storage.database_filename = "ft702lt_display_test.db"
     win = MainWindow(
         config=cfg,
-        recordings_dir=tmp_path / "recordings",
         preferences_path=prefs_path or (tmp_path / "gui_prefs.json"),
-        auto_simulate=False,
     )
     win.show()
     qapp.processEvents()
@@ -318,8 +315,12 @@ def test_resolution_exceeding_monitor_clamps_safely_and_timed_revert_works(qapp,
         assert confirm_dlg.result() == QDialog.DialogCode.Rejected
         confirm_dlg.deleteLater()
 
-        # Simulate dialog revert callback on rejected confirmation while acquisition is running
-        win._connect_simulation("CONSTANT", 5.0, 42)
+        # Verify dialog revert callback on rejected confirmation while acquisition is running
+        win.controller.connect_source(
+            make_mock_direct_rs485_source(
+                win.controller.event_queue, port="COM_REV", rate_hz=5.0, profile="CONSTANT"
+            )
+        )
         dl = time.monotonic() + 2.0
         while time.monotonic() < dl and win.controller.app_state.connection_state != ConnectionState.LIVE:
             qapp.processEvents()
@@ -355,11 +356,11 @@ from PySide6.QtWidgets import QApplication
 from gui_python.core.config import AppConfig
 from gui_python.gui.design_system import DisplaySettingsSnapshot, LayoutProfile, ProfileSelectionMode, WindowMode
 from gui_python.gui.main_window import MainWindow
+from tests.helpers.mock_rs485 import make_mock_direct_rs485_source
 
 app = QApplication([])
 cfg = AppConfig()
-cfg.storage.recordings_dir = r"{str(tmp_path / 'rec')}"
-win = MainWindow(config=cfg, recordings_dir=Path(r"{str(tmp_path / 'rec')}"), preferences_path=Path(r"{str(tmp_path / 'p.json')}"))
+win = MainWindow(config=cfg, preferences_path=Path(r"{str(tmp_path / 'p.json')}"))
 win.show()
 snap = DisplaySettingsSnapshot(preferred_resolution="1600x900", window_mode=WindowMode.WINDOWED, profile_selection_mode=ProfileSelectionMode.AUTO)
 res = win.apply_display_settings(snap, persist=False)
@@ -647,7 +648,7 @@ def test_display_preferences_persistence_legacy_corrupt_removed_monitor_and_hard
         if scr is not None and scr.availableGeometry().width() >= 960:
             assert win2.width() <= scr.availableGeometry().width()
         # Hardware disconnected startup strictly preserved (PREF-06)
-        assert win2.connection_panel.mode_combo.currentData() == "HARDWARE"
+        assert win2.connection_panel.mode_combo.currentData() == "DIRECT_RS485"
         assert win2.controller.app_state.connection_state == ConnectionState.DISCONNECTED
     finally:
         _close_window(qapp, win2)
@@ -671,15 +672,19 @@ def test_display_changes_during_live_acquisition_and_100_change_memory_stress(
         offset_calls: list[float] = []
         win.compass_widget.offset_changed.connect(offset_calls.append)
 
-        # Start 5 Hz simulation and active 0.2 s recording
-        win._connect_simulation("CONSTANT", 5.0, 42)
+        # Start 5 Hz mock Direct RS485 and active 0.2 s RAM measurement
+        win.controller.connect_source(
+            make_mock_direct_rs485_source(
+                win.controller.event_queue, port="COM_DISP", rate_hz=5.0, profile="CONSTANT"
+            )
+        )
         dl = time.monotonic() + 2.5
         while time.monotonic() < dl and win.controller.app_state.connection_state != ConnectionState.LIVE:
             qapp.processEvents()
             time.sleep(0.02)
         assert win.controller.app_state.connection_state == ConnectionState.LIVE
 
-        win._start_measurement(0.2, SamplingMode.SNAPSHOT.value, True)
+        win._start_measurement(0.2, SamplingMode.SNAPSHOT.value)
 
         # PERF-01, PERF-02, PERF-03: Change resolution, profile, and window mode WHILE recording!
         live_sequence = [
@@ -709,19 +714,12 @@ def test_display_changes_during_live_acquisition_and_100_change_memory_stress(
         win._stop_connection()
         qapp.processEvents()
 
-        # PERF-04: Zero sample/LUT gaps in SQLite
-        db_path = win.controller.session_manager.current_db_path
-        assert db_path is not None and db_path.exists()
-        with sqlite3.connect(db_path) as conn:
-            lut_indices = [
-                r[0]
-                for r in conn.execute(
-                    "SELECT sample_index FROM lookup_rows ORDER BY sample_index"
-                ).fetchall()
-            ]
-            raw_count = int(conn.execute("SELECT COUNT(*) FROM raw_samples").fetchone()[0])
+        # PERF-04: Zero sample/LUT gaps in RAM
+        lut_rows = win.controller.period_manager.get_lut_rows()
+        lut_indices = [r.sample_index for r in lut_rows]
+        counters = win.controller.get_period_counters()
         assert len(lut_indices) >= 3
-        assert raw_count >= 5
+        assert counters.n_raw_samples >= 5
         assert lut_indices == list(range(lut_indices[0], lut_indices[0] + len(lut_indices)))
 
         # PERF-05 & PERF-06 & PERF-07 & PERF-08: 100 consecutive config changes stress

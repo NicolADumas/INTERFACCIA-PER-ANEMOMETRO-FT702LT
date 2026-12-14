@@ -1,20 +1,19 @@
-"""Core domain models and enumerations for FT702LT Wind DAQ."""
+"""Core domain models and enumerations for FT702LT Wind DAQ (V1.3.1 Single Hardware Source)."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Optional
+from typing import Optional
 
 
 class DataSourceType(str, Enum):
-    HARDWARE = "HARDWARE"
     DIRECT_RS485 = "DIRECT_RS485"
-    SIMULATION = "SIMULATION"
+    HARDWARE = "HARDWARE"  # Temporary Arduino Uno R3 legacy fallback pending FA05 physical gate
 
     @property
     def is_hardware(self) -> bool:
-        return self in (DataSourceType.HARDWARE, DataSourceType.DIRECT_RS485)
+        return True
 
 
 class QualityCode(str, Enum):
@@ -29,7 +28,7 @@ class QualityCode(str, Enum):
     STALE = "STALE"
     QUEUE_OVERFLOW = "QUEUE_OVERFLOW"
     DISCONNECTED = "DISCONNECTED"
-    ARDUINO_RESET = "ARDUINO_RESET"
+    ARDUINO_RESET = "ARDUINO_RESET"  # Temporary until FA05 physical gate
     TIMING_OVERRUN = "TIMING_OVERRUN"
     PARTIAL_VALID = "PARTIAL_VALID"
 
@@ -37,7 +36,7 @@ class QualityCode(str, Enum):
 class ConnectionState(str, Enum):
     DISCONNECTED = "DISCONNECTED"
     CONNECTING = "CONNECTING"
-    ARDUINO_CONNECTED = "ARDUINO_CONNECTED"
+    ARDUINO_CONNECTED = "ARDUINO_CONNECTED"  # Temporary until FA05 physical gate
     WAITING_SENSOR = "WAITING_SENSOR"
     LIVE = "LIVE"
     DEGRADED = "DEGRADED"
@@ -46,12 +45,12 @@ class ConnectionState(str, Enum):
 
 
 class SessionState(str, Enum):
+    """Lifecycle state of the temporary in-RAM measurement period."""
+
     IDLE = "IDLE"
     RECORDING = "RECORDING"
-    FINALIZING = "FINALIZING"
     COMPLETED = "COMPLETED"
     INTERRUPTED = "INTERRUPTED"
-    STORAGE_ERROR = "STORAGE_ERROR"
 
 
 class SamplingMode(str, Enum):
@@ -69,68 +68,14 @@ class StatisticsSource(str, Enum):
     LOOKUP_TABLE = "LOOKUP_TABLE"
 
 
-class HealthStatus(str, Enum):
-    """Operational system health classification (P08)."""
-
-    OFFLINE = "OFFLINE"
-    HEALTHY = "HEALTHY"
-    DEGRADED = "DEGRADED"
-    CRITICAL = "CRITICAL"
-
-
-class FaultSeverity(str, Enum):
-    """Centralized fault severity classification (P07)."""
-
-    INFO = "INFO"
-    WARNING = "WARNING"
-    RECOVERABLE = "RECOVERABLE"
-    CRITICAL = "CRITICAL"
-    OPERATOR_ACTION = "OPERATOR_ACTION"
-
-
-@dataclass(frozen=True)
-class FaultEvent:
-    """Structured fault/anomaly record with traceability metadata (P07)."""
-
-    code: str
-    origin: str
-    timestamp_utc: str
-    monotonic_ns: int
-    description: str
-    severity: FaultSeverity
-    context: str = ""
-    session_id: Optional[str] = None
-    segment_id: Optional[str] = None
-    recovery_status: str = "NONE"
-
-
-@dataclass(frozen=True)
-class DataReconciliationSnapshot:
-    """Mutually-exclusive count reconciliation across the acquisition-to-storage pipeline (P10.7)."""
-
-    total_attempts: int = 0
-    responses_received: int = 0
-    valid_samples: int = 0
-    invalid_samples: int = 0
-    duplicate_samples: int = 0
-    missed_deadlines: int = 0
-    dropped_sample_queue: int = 0
-    dropped_storage_queue: int = 0
-    raw_enqueued_storage: int = 0
-    raw_committed_storage: int = 0
-    lut_rows_generated: int = 0
-    lut_rows_committed: int = 0
-    interruptions_count: int = 0
-
-
 @dataclass(frozen=True)
 class RevisionSnapshot:
-    """Independent domain revision counters for Zero-Work selective GUI updates (P06)."""
+    """Independent domain revision counters for Zero-Work selective GUI updates."""
 
     acquisition_rev: int = 0
     buffer_rev: int = 0
     connection_rev: int = 0
-    session_rev: int = 0
+    period_rev: int = 0
     lut_rev: int = 0
     stats_rev: int = 0
     diagnostics_rev: int = 0
@@ -138,7 +83,7 @@ class RevisionSnapshot:
 
 @dataclass(frozen=True)
 class WindSample:
-    """Immutable raw/validated wind sample received from hardware or simulation."""
+    """Immutable validated wind sample held temporarily in RAM."""
 
     sequence_id: int
     connection_id: str
@@ -154,8 +99,6 @@ class WindSample:
     is_valid: bool
     quality_code: QualityCode
     source: DataSourceType
-    attempt_id: Optional[int] = None
-    segment_id: Optional[str] = None
 
     @property
     def is_calm(self) -> bool:
@@ -172,7 +115,7 @@ class WindSample:
 
 @dataclass(frozen=True)
 class LookupRow:
-    """Extended Lookup Table row representing a scheduled interval (t_(n-1), t_n]."""
+    """Lookup Table row representing a scheduled interval (t_(n-1), t_n] in RAM."""
 
     session_id: str
     sample_index: int
@@ -202,9 +145,9 @@ class LookupRow:
 
 @dataclass(frozen=True)
 class ControlMessage:
-    """Control/metadata line prefixed with '#' from Arduino or simulator."""
+    """Control/diagnostic message emitted by a DataSource (e.g. CUE_SENT or Arduino #)."""
 
-    kind: str  # e.g., BOOT, CONFIG, READY, PONG, DIAG, INFO
+    kind: str
     params: dict[str, str]
     raw_line: str
     received_monotonic_ns: int
@@ -212,72 +155,12 @@ class ControlMessage:
 
 
 @dataclass
-class OperatorMetadata:
-    """Optional experimental metadata entered by the operator."""
-
-    experiment_name: str = ""
-    location: str = ""
-    sensor_height_m: str = ""
-    environmental_conditions: str = ""
-    mounting_orientation: str = ""
-    notes: str = ""
-
-    def to_dict(self) -> dict[str, str]:
-        return asdict(self)
-
-
-@dataclass
-class SessionMetadata:
-    """Authoritative metadata record for a measurement session."""
-
-    session_id: str
-    start_time_utc: str
-    end_time_utc: Optional[str] = None
-    duration_s: float = 0.0
-    sensor_model: str = "FT702LT"
-    arduino_firmware_version: str = "unknown"
-    app_version: str = "1.0.0"
-    protocol_version: int = 1
-    source: DataSourceType = DataSourceType.HARDWARE
-    com_port: str = ""
-    usb_baud: int = 115200
-    rs485_baud: int = 19200
-    listener_id: str = "01"
-    talker_id: str = "WI"
-    nominal_poll_ms: int = 200
-    effective_poll_hz: float = 0.0
-    sampling_period_s: float = 1.0
-    sampling_mode: SamplingMode = SamplingMode.SNAPSHOT
-    direction_offset_deg: float = 0.0
-    direction_reference: DirectionReference = DirectionReference.SENSOR_RELATIVE
-    save_raw_enabled: bool = True
-    n_samples_received: int = 0
-    n_samples_valid: int = 0
-    n_samples_missing: int = 0
-    n_samples_invalid: int = 0
-    n_lookup_rows: int = 0
-    n_errors: int = 0
-    termination_reason: str = ""
-    session_state: SessionState = SessionState.RECORDING
-    simulation_scenario: Optional[str] = None
-    simulation_seed: Optional[int] = None
-    operator: OperatorMetadata = field(default_factory=OperatorMetadata)
-
-    def to_dict(self) -> dict[str, Any]:
-        d = asdict(self)
-        d["source"] = self.source.value
-        d["sampling_mode"] = self.sampling_mode.value
-        d["direction_reference"] = self.direction_reference.value
-        d["session_state"] = self.session_state.value
-        return d
-
-
-@dataclass
 class DiagnosticsSnapshot:
-    """Thread-safe snapshot of runtime communication, acquisition, and storage health."""
+    """Essential thread-safe snapshot of runtime communication and acquisition health."""
 
     total_queries: int = 0
     valid_responses: int = 0
+    invalid_responses: int = 0
     timeouts: int = 0
     checksum_errors: int = 0
     frame_errors: int = 0
@@ -287,34 +170,22 @@ class DiagnosticsSnapshot:
     talker_id_errors: int = 0
     non_ascii_errors: int = 0
     arduino_resets: int = 0
+    com_port: str = ""
+    baud_rate: int = 19200
+    nominal_rate_hz: float = 5.0
     effective_rate_hz: float = 0.0
     last_raw_message: str = ""
     last_error_message: str = ""
     connection_state: ConnectionState = ConnectionState.DISCONNECTED
-    arduino_state: str = "DISCONNESSO"
-    storage_state: str = "INATTIVO"
+    source_state: str = "DISCONNESSO"
     sample_queue_size: int = 0
     sample_queue_maxsize: int = 2048
-    storage_queue_size: int = 0
-    storage_queue_maxsize: int = 4096
+    sample_queue_hwm: int = 0
     dropped_samples: int = 0
-    dropped_storage_items: int = 0
-    timing_overruns: int = 0
-    is_stale: bool = False
-    last_valid_age_s: Optional[float] = None
-    # V1.2 extended DAQ / Storage / Health observability metrics (P01, P02, P04, P08)
     missed_deadlines: int = 0
     duplicate_samples: int = 0
     jitter_ms_avg: float = 0.0
     jitter_ms_max: float = 0.0
-    sample_queue_hwm: int = 0
-    storage_queue_hwm: int = 0
-    storage_rows_enqueued: int = 0
-    storage_rows_committed: int = 0
-    storage_last_commit_ms: float = 0.0
-    storage_wal_bytes: int = 0
-    storage_db_bytes: int = 0
-    health_status: HealthStatus = HealthStatus.OFFLINE
-    watchdog_ok: bool = True
+    is_stale: bool = False
+    last_valid_age_s: Optional[float] = None
     interruptions_count: int = 0
-    disk_free_mb: Optional[float] = None

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import csv
 import math
 import os
 from pathlib import Path
@@ -35,7 +34,7 @@ from gui_python.gui.widgets.wind_speed_plot import (
     WindSpeedPlotWidget,
 )
 from gui_python.main import parse_args
-from gui_python.storage.exporter import ExportProfile, export_lookup_csv
+from tests.helpers.mock_rs485 import make_mock_direct_rs485_source
 
 
 @pytest.fixture(scope="module")
@@ -69,7 +68,7 @@ def _make_sample(
         checksum_ok=True if valid else None,
         is_valid=valid,
         quality_code=qcode,
-        source=DataSourceType.SIMULATION,
+        source=DataSourceType.DIRECT_RS485,
     )
 
 
@@ -93,16 +92,12 @@ def _create_window(
     qapp,
     tmp_path: Path,
     *,
-    auto_simulate: bool = False,
     prefs_path: Path | None = None,
 ) -> MainWindow:
     cfg = AppConfig()
-    cfg.storage.commit_interval_s = 0.05
     win = MainWindow(
         cfg,
-        recordings_dir=tmp_path / "rec",
         preferences_path=prefs_path or (tmp_path / "gui_prefs.json"),
-        auto_simulate=auto_simulate,
     )
     win.show()
     qapp.processEvents()
@@ -187,8 +182,6 @@ def test_gui_layout_resolutions_no_overlaps_and_no_clipped_buttons(
                 win.measurement_panel.ts_preset_combo,
                 win.measurement_panel.ts_spin,
                 win.measurement_panel.mode_combo,
-                win.measurement_panel.save_raw_cb,
-                win.measurement_panel.meta_btn,
                 win.measurement_panel.start_btn,
                 win.measurement_panel.stop_btn,
                 win.measurement_panel.reset_btn,
@@ -380,11 +373,15 @@ def test_gui_speed_scale_manual_auto_hysteresis_and_out_of_scale(qapp):
         plot.close()
 
 
-def test_gui_scale_change_does_not_affect_lut_stats_or_csv(qapp, tmp_path: Path):
+def test_gui_scale_change_does_not_affect_lut_or_stats(qapp, tmp_path: Path):
     """Covers GUI-SCALE-08 & GUI-REGRESSION-03."""
     win = _create_window(qapp, tmp_path)
     try:
-        win._connect_simulation("CONSTANT", 20.0, 42)  # Constant 8.5 m/s, 225 deg
+        win.controller.connect_source(
+            make_mock_direct_rs485_source(
+                win.controller.event_queue, port="COM_SCALE", rate_hz=20.0, profile="CONSTANT"
+            )
+        )
         deadline = time.monotonic() + 3.0
         while time.monotonic() < deadline and win.controller.app_state.connection_state != ConnectionState.LIVE:
             qapp.processEvents()
@@ -394,34 +391,30 @@ def test_gui_scale_change_does_not_affect_lut_stats_or_csv(qapp, tmp_path: Path)
         # Deliberately set manual scale BELOW constant 8.5 m/s (to 5.0 m/s!)
         win.plot_widget.set_autoscale_y(False)
         win.plot_widget.set_max_speed(5.0)
-        win._start_measurement(0.2, SamplingMode.SNAPSHOT.value, True)
+        win._start_measurement(0.2, SamplingMode.SNAPSHOT.value)
 
         deadline = time.monotonic() + 3.0
-        while time.monotonic() < deadline and win.controller.get_session_counters().n_lookup_rows < 3:
+        while time.monotonic() < deadline and win.controller.get_period_counters().n_lookup_rows < 3:
             qapp.processEvents()
             win._refresh_ui()
             time.sleep(0.03)
 
-        # Change scale mid-recording from 5 -> 30 -> 10 m/s
+        # Change scale mid-period from 5 -> 30 -> 10 m/s
         win.plot_widget.set_max_speed(30.0)
         win.plot_widget.set_max_speed(10.0)
         win._refresh_ui()
 
-        meta = win.controller.stop_measurement(reason="USER_STOP")
-        assert meta is not None
-        stats = win.controller.get_session_statistics()
+        counters = win.controller.stop_measurement(reason="USER_STOP")
+        assert counters.n_lookup_rows >= 3
+        stats = win.controller.get_period_statistics()
         assert stats.speed_mean_mps == pytest.approx(8.5, abs=0.05)
 
-        db_path = win.controller.session_manager.current_db_path
-        assert db_path is not None
-        csv_path = export_lookup_csv(db_path, tmp_path / "scale_check.csv", ExportProfile.STANDARD)
-        with csv_path.open("r", encoding="utf-8", newline="") as fh:
-            rows = list(csv.reader(fh))
-        assert len(rows) >= 4
-        # Every valid exported speed is exact 8.5 m/s despite manual 5 m/s display scale!
-        for r in rows[1:]:
-            if r[14] == "1":
-                assert float(r[9]) == pytest.approx(8.5)
+        rows = win.controller.period_manager.get_lut_rows()
+        assert len(rows) >= 3
+        # Every valid LUT row speed is exact 8.5 m/s despite manual 5 m/s display scale
+        for r in rows:
+            if r.is_valid:
+                assert float(r.wind_speed_mps) == pytest.approx(8.5)
     finally:
         _close_window(qapp, win)
 
@@ -540,60 +533,54 @@ def test_gui_compass_four_areas_circularity_and_states(qapp):
 
 
 def test_app_startup_hardware_disconnected_and_no_fallback(qapp, tmp_path: Path, monkeypatch):
-    """Covers APP-START-01, APP-START-02, APP-START-03, APP-START-04, APP-START-08."""
-    # Simulate machine with ZERO COM ports available
+    """Covers APP-START-01..04, APP-START-08 and V1.3.1 Phase 3 (no sensor, no COM ports, no CLI --simulate)."""
     monkeypatch.setattr(PortManager, "list_available_ports", staticmethod(lambda: []))
 
-    # Default CLI args do not enable simulation
+    # CLI has no --simulate flag in V1.3.1
     cli_args = parse_args([])
-    assert cli_args.simulate is False
-    sim_args = parse_args(["--simulate"])
-    assert sim_args.simulate is True
+    assert not hasattr(cli_args, "simulate")
+    with pytest.raises(SystemExit):
+        parse_args(["--simulate"])
 
-    win = _create_window(qapp, tmp_path, auto_simulate=False)
+    win = _create_window(qapp, tmp_path)
     try:
-        # APP-START-01: Hardware, Disconnected, IDLE
-        assert win.connection_panel.selected_source_type == DataSourceType.HARDWARE
-        assert win.controller.app_state.source_type == DataSourceType.HARDWARE
+        assert win.connection_panel.selected_source_type == DataSourceType.DIRECT_RS485
+        assert win.controller.app_state.source_type == DataSourceType.DIRECT_RS485
         assert win.controller.app_state.connection_state == ConnectionState.DISCONNECTED
-        assert win.controller.session_manager.state == SessionState.IDLE
-        assert win.connection_panel.sim_banner.isVisible() is False
+        assert win.controller.period_manager.state == SessionState.IDLE
+        assert not hasattr(win.connection_panel, "sim_banner")
+        assert win.measurement_panel.start_btn.isEnabled() is False
 
-        # APP-START-02 & APP-START-03 & APP-START-04: No COM port opened, no simulated data, no fake 0.0 m/s
+        # No COM port opened, no synthetic data, no fake 0.0 m/s
         time.sleep(0.25)
         qapp.processEvents()
         assert len(win.controller.live_buffer) == 0
         assert win.controller.get_diagnostics().total_queries == 0
         assert win.kpi_speed[1].text() == "--.- m/s"
         assert win.kpi_dir[1].text() == "---°"
+        assert "N/D" in win.connection_panel.rate_label.text()
         assert win.lookup_widget.model.rowCount() == 0
         assert win.statistics_panel.lbl_mean_spd.text() == "N/D"
 
-        # APP-START-08: Hardware error (e.g. non-existent COM99) must NOT fall back to simulation
-        win._connect_hardware("COM99_NONEXISTENT")
+        # Hardware error (non-existent COM99) stays in ERROR with zero fallback
+        win._connect_direct_rs485("COM99_NONEXISTENT", 19200, False, 0.2)
         deadline = time.monotonic() + 3.0
         while time.monotonic() < deadline and win.controller.app_state.connection_state != ConnectionState.ERROR:
             qapp.processEvents()
             time.sleep(0.02)
         assert win.controller.app_state.connection_state == ConnectionState.ERROR
-        assert win.controller.app_state.source_type == DataSourceType.HARDWARE
-        assert win.connection_panel.selected_source_type == DataSourceType.HARDWARE
+        assert win.controller.app_state.source_type == DataSourceType.DIRECT_RS485
+        assert win.connection_panel.selected_source_type == DataSourceType.DIRECT_RS485
     finally:
         _close_window(qapp, win)
 
 
-def test_app_startup_explicit_simulate_and_restart_returns_to_hardware(qapp, tmp_path: Path):
-    """Covers APP-START-05, APP-START-06, APP-START-07, and GuiPreferences persistence/recovery."""
+def test_app_preferences_persistence_and_corrupt_recovery(qapp, tmp_path: Path):
+    """Covers GuiPreferences persistence across restarts and safe recovery from corrupt files."""
     prefs_file = tmp_path / "gui_preferences.json"
 
-    # 1. Start with explicit --simulate (APP-START-06), customize visual prefs, close
-    win1 = _create_window(qapp, tmp_path, auto_simulate=True, prefs_path=prefs_file)
+    win1 = _create_window(qapp, tmp_path, prefs_path=prefs_file)
     try:
-        deadline = time.monotonic() + 3.0
-        while time.monotonic() < deadline and win1.controller.app_state.connection_state != ConnectionState.LIVE:
-            qapp.processEvents()
-            time.sleep(0.02)
-        assert win1.controller.app_state.source_type == DataSourceType.SIMULATION
         win1.plot_widget.set_window_seconds(120)
         win1.plot_widget.set_max_speed(30.0)
         win1.plot_widget.set_autoscale_y(False)
@@ -602,31 +589,17 @@ def test_app_startup_explicit_simulate_and_restart_returns_to_hardware(qapp, tmp
 
     assert prefs_file.exists()
 
-    # 2. Restart ordinarily WITHOUT --simulate (APP-START-07):
-    #    MUST start in HARDWARE DISCONNECTED, while safely restoring plot window & max speed!
-    win2 = _create_window(qapp, tmp_path, auto_simulate=False, prefs_path=prefs_file)
+    win2 = _create_window(qapp, tmp_path, prefs_path=prefs_file)
     try:
-        assert win2.connection_panel.selected_source_type == DataSourceType.HARDWARE
+        assert win2.connection_panel.selected_source_type == DataSourceType.DIRECT_RS485
         assert win2.controller.app_state.connection_state == ConnectionState.DISCONNECTED
-        assert win2.controller.session_manager.state == SessionState.IDLE
+        assert win2.controller.period_manager.state == SessionState.IDLE
         assert win2.plot_widget.window_s == 120
         assert win2.plot_widget.manual_max_speed_mps == pytest.approx(30.0)
         assert win2.plot_widget.autoscale_y is False
-
-        # APP-START-05: Deliberate user selection of Simulation mode works cleanly
-        win2.connection_panel.set_simulation_mode(True, scenario="CONSTANT", seed=5)
-        win2.connection_panel.sim_rate_spin.setValue(20.0)
-        win2.connection_panel._on_connect_clicked()
-        deadline = time.monotonic() + 3.0
-        while time.monotonic() < deadline and win2.controller.app_state.connection_state != ConnectionState.LIVE:
-            qapp.processEvents()
-            time.sleep(0.02)
-        assert win2.controller.app_state.source_type == DataSourceType.SIMULATION
-        assert win2.controller.app_state.connection_state == ConnectionState.LIVE
     finally:
         _close_window(qapp, win2)
 
-    # 3. Corrupt or out-of-range preferences file safely falls back to defaults
     bad_prefs = tmp_path / "corrupt.json"
     bad_prefs.write_text("{not valid json!!!", encoding="utf-8")
     loaded_bad = GuiPreferences.load(bad_prefs)

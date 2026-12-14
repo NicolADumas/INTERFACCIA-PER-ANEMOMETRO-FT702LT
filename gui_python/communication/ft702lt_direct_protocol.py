@@ -23,11 +23,121 @@ from gui_python.analysis.data_validation import (
     WIND_SPEED_MAX_MPS,
     WIND_SPEED_MIN_MPS,
 )
-from gui_python.communication.serial_protocol import (
-    compute_xor_checksum,
-    format_xor_checksum,
-    parse_ft702lt_wvp_frame,
-)
+
+
+# ---------------------------------------------------------------------------
+# FT702LT Shared Protocol Primitives (XOR Checksum & Polar WVP)
+# ---------------------------------------------------------------------------
+
+
+def compute_xor_checksum(payload: str) -> int:
+    """Compute 8-bit XOR checksum over all ASCII characters between '$' and '*'."""
+    acc = 0
+    for ch in payload:
+        acc ^= ord(ch) & 0xFF
+    return acc
+
+
+def format_xor_checksum(payload: str) -> str:
+    return f"{compute_xor_checksum(payload):02X}"
+
+
+def build_ft702lt_wvp_frame(
+    wind_speed_mps: float,
+    wind_dir_deg: int,
+    sensor_status: str = "0",
+    talker_id: str = "WI",
+    checksum_override: Optional[str] = None,
+) -> str:
+    """Build an FT702LT Polar response frame, e.g. $WI,WVP=020.0,045,0*73\\r\\n."""
+    payload = f"{talker_id},WVP={wind_speed_mps:05.1f},{int(wind_dir_deg):03d},{sensor_status}"
+    cs = checksum_override if checksum_override is not None else format_xor_checksum(payload)
+    return f"${payload}*{cs}\r\n"
+
+
+@dataclass(frozen=True)
+class ParsedWvpFrame:
+    ok: bool
+    wind_speed_mps: Optional[float]
+    wind_dir_deg: Optional[int]
+    sensor_status: str
+    checksum_ok: Optional[bool]
+    diagnostic_error: Optional[str]
+
+
+def parse_ft702lt_wvp_frame(
+    frame: str,
+    expected_talker_id: str = "WI",
+    max_len: int = 64,
+) -> ParsedWvpFrame:
+    """Strictly parse and validate a raw FT702LT Polar response frame ($WI,WVP=020.0,045,0*73)."""
+    cleaned = frame.rstrip("\r\n")
+    if not cleaned or len(cleaned) > max_len:
+        return ParsedWvpFrame(False, None, None, "", None, "FRAME_ERROR")
+
+    if any(ord(c) < 0x20 or ord(c) > 0x7E for c in cleaned):
+        return ParsedWvpFrame(False, None, None, "", None, "FRAME_ERROR")
+
+    if not cleaned.startswith("$") or cleaned.count("*") != 1:
+        return ParsedWvpFrame(False, None, None, "", None, "FRAME_ERROR")
+
+    star_idx = cleaned.index("*")
+    payload = cleaned[1:star_idx]
+    cs_str = cleaned[star_idx + 1 :]
+
+    if len(cs_str) != 2:
+        return ParsedWvpFrame(False, None, None, "", False, "CHECKSUM_ERROR")
+
+    try:
+        rx_cs = int(cs_str, 16)
+    except ValueError:
+        return ParsedWvpFrame(False, None, None, "", False, "CHECKSUM_ERROR")
+
+    if rx_cs != compute_xor_checksum(payload):
+        return ParsedWvpFrame(False, None, None, "", False, "CHECKSUM_ERROR")
+
+    if "," not in payload:
+        return ParsedWvpFrame(False, None, None, "", True, "FORMAT_ERROR")
+
+    talker, rest = payload.split(",", 1)
+    if len(talker) != 2:
+        return ParsedWvpFrame(False, None, None, "", True, "FORMAT_ERROR")
+    if talker != expected_talker_id:
+        return ParsedWvpFrame(False, None, None, "", True, "TALKER_ID_ERROR")
+
+    if not rest.startswith("WVP="):
+        return ParsedWvpFrame(False, None, None, "", True, "FORMAT_ERROR")
+
+    fields = rest[4:].split(",")
+    if len(fields) != 3:
+        return ParsedWvpFrame(False, None, None, "", True, "FORMAT_ERROR")
+
+    speed_str, dir_str, status_str = fields
+    if not speed_str or not dir_str or not status_str or not status_str.isalnum():
+        return ParsedWvpFrame(False, None, None, "", True, "FORMAT_ERROR")
+
+    try:
+        speed_val = float(speed_str)
+    except ValueError:
+        return ParsedWvpFrame(False, None, None, "", True, "FORMAT_ERROR")
+
+    if math.isnan(speed_val) or math.isinf(speed_val):
+        return ParsedWvpFrame(False, None, None, "", True, "RANGE_ERROR")
+    if speed_val < WIND_SPEED_MIN_MPS or speed_val > WIND_SPEED_MAX_MPS:
+        return ParsedWvpFrame(False, None, None, "", True, "RANGE_ERROR")
+
+    try:
+        if dir_str.startswith("-") or dir_str.isdigit():
+            dir_val = int(dir_str)
+        else:
+            return ParsedWvpFrame(False, None, None, "", True, "FORMAT_ERROR")
+    except ValueError:
+        return ParsedWvpFrame(False, None, None, "", True, "FORMAT_ERROR")
+
+    if dir_val < WIND_DIR_MIN_DEG or dir_val > WIND_DIR_MAX_DEG:
+        return ParsedWvpFrame(False, None, None, "", True, "RANGE_ERROR")
+
+    return ParsedWvpFrame(True, speed_val, dir_val, status_str, True, None)
 
 
 CU_STEP_SECONDS: float = 0.2

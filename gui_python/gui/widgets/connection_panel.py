@@ -1,4 +1,4 @@
-"""Connection control bar for Hardware Serial and Integrated Simulation modes (V1.1)."""
+"""Connection control bar for Direct USB-RS485 (DSD TECH) hardware acquisition (V1.3.1)."""
 
 from __future__ import annotations
 
@@ -12,7 +12,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QSizePolicy,
-    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
@@ -28,25 +27,23 @@ from gui_python.gui.theme import (
     build_badge_style,
 )
 from gui_python.gui.widgets.display_settings_dialog import build_gear_icon
-from gui_python.simulation.wind_generator import SCENARIO_LABELS_IT, SimulationScenario
 
 
 class ConnectionPanel(QGroupBox):
-    """Top connection bar managing COM ports, Simulation mode, Connect/Stop, and status.
+    """Top connection bar managing COM ports, Direct USB-RS485 parameters, Connect/Stop, and status.
 
-    Defaults strictly to HARDWARE mode, DISCONNECTED state, without opening any COM port
-    or starting simulation automatically.
+    Defaults strictly to Direct USB-RS485 (DSD TECH) in DISCONNECTED state without opening
+    any COM port automatically. No runtime simulation exists in V1.3.1.
     """
 
-    connect_hardware_requested = Signal(str)
+    connect_hardware_requested = Signal(str)  # Temporary legacy Arduino fallback pending FA05
     connect_direct_rs485_requested = Signal(str, int, bool, float)  # port, baud, enable_cu, interval_s
-    connect_simulation_requested = Signal(str, float, int)  # scenario, rate_hz, seed
     stop_requested = Signal()
     settings_requested = Signal()
     exit_fullscreen_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__("Connessione e Sorgente Dati", parent)
+        super().__init__("Connessione Hardware FT702LT", parent)
         self._ports: list[SerialPortInfo] = []
         self._last_rx_total = 0
         self._rx_blink = False
@@ -60,95 +57,60 @@ class ConnectionPanel(QGroupBox):
         root.setContentsMargins(8, 8, 8, 5)
         root.setSpacing(4)
 
-        # Simulation prominent banner (shown ONLY when Simulation source is actively running)
-        self.sim_banner = QLabel(
-            "MODALITÀ SIMULAZIONE ATTIVA — I DATI ACQUISITI SONO SINTETICI (SENZA HARDWARE FT702LT)"
-        )
-        self.sim_banner.setObjectName("SimBanner")
-        self.sim_banner.setWordWrap(True)
-        self.sim_banner.setVisible(False)
-        root.addWidget(self.sim_banner)
-
-        # Row 1: Mode selector + Hardware COM controls / Simulation controls + Connect/Stop
+        # Row 1: Hardware interface selector (temporary until FA05) + COM port + Connect/Stop + Settings
         row1 = QHBoxLayout()
         row1.setSpacing(8)
 
-        row1.addWidget(QLabel("Modalità:"))
+        row1.addWidget(QLabel("Interfaccia:"))
         self.mode_combo = QComboBox()
-        self.mode_combo.setMinimumWidth(220)
-        self.mode_combo.addItem("Hardware — Arduino (USB/RS485)", DataSourceType.HARDWARE.value)
-        self.mode_combo.addItem(
-            "Hardware — Direct USB-RS485 (DSD TECH)", DataSourceType.DIRECT_RS485.value
+        self.mode_combo.setMinimumWidth(195)
+        self.mode_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
         )
-        self.mode_combo.addItem("Simulazione (senza hardware)", DataSourceType.SIMULATION.value)
+        self.mode_combo.addItem(
+            "Direct USB-RS485 (DSD TECH)", DataSourceType.DIRECT_RS485.value
+        )
+        self.mode_combo.addItem(
+            "Arduino Uno R3 (legacy)", DataSourceType.HARDWARE.value
+        )
         self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
         row1.addWidget(self.mode_combo)
 
-        # Hardware widgets container (compact so Connect/Stop never get pushed off-screen)
         self.hw_container = QWidget()
         hw_layout = QHBoxLayout(self.hw_container)
         hw_layout.setContentsMargins(0, 0, 0, 0)
         hw_layout.setSpacing(6)
         hw_layout.addWidget(QLabel("Porta COM:"))
         self.port_combo = QComboBox()
-        self.port_combo.setMinimumWidth(190)
+        self.port_combo.setMinimumWidth(145)
+        self.port_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
         self.port_combo.currentIndexChanged.connect(self._on_port_selected)
         hw_layout.addWidget(self.port_combo)
 
         self.refresh_btn = QPushButton("Aggiorna porte")
         self.refresh_btn.setObjectName("SecondaryBtn")
+        self.refresh_btn.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
         self.refresh_btn.clicked.connect(self.refresh_ports)
         hw_layout.addWidget(self.refresh_btn)
         row1.addWidget(self.hw_container)
 
-        # Simulation widgets container
-        self.sim_container = QWidget()
-        sim_layout = QHBoxLayout(self.sim_container)
-        sim_layout.setContentsMargins(0, 0, 0, 0)
-        sim_layout.setSpacing(6)
-        sim_layout.addWidget(QLabel("Scenario:"))
-        self.scenario_combo = QComboBox()
-        self.scenario_combo.setMinimumWidth(200)
-        for sc in SimulationScenario:
-            self.scenario_combo.addItem(SCENARIO_LABELS_IT[sc], sc.value)
-        idx_sin = self.scenario_combo.findData(SimulationScenario.SINUSOIDAL.value)
-        if idx_sin >= 0:
-            self.scenario_combo.setCurrentIndex(idx_sin)
-        sim_layout.addWidget(self.scenario_combo)
-
-        sim_layout.addWidget(QLabel("Freq [Hz]:"))
-        self.sim_rate_spin = QDoubleSpinBox()
-        self.sim_rate_spin.setRange(0.5, 50.0)
-        self.sim_rate_spin.setSingleStep(0.5)
-        self.sim_rate_spin.setValue(5.0)
-        self.sim_rate_spin.setDecimals(1)
-        self.sim_rate_spin.setMinimumWidth(68)
-        sim_layout.addWidget(self.sim_rate_spin)
-
-        sim_layout.addWidget(QLabel("Seed:"))
-        self.sim_seed_spin = QSpinBox()
-        self.sim_seed_spin.setRange(0, 999999)
-        self.sim_seed_spin.setValue(42)
-        self.sim_seed_spin.setMinimumWidth(68)
-        sim_layout.addWidget(self.sim_seed_spin)
-
-        self.sim_container.setVisible(False)
-        row1.addWidget(self.sim_container)
-
         row1.addStretch(1)
 
-        self.connect_btn = QPushButton("Connetti FT702LT")
+        self.connect_btn = QPushButton("Connetti")
         self.connect_btn.setObjectName("SuccessBtn")
+        self.connect_btn.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
         self.connect_btn.clicked.connect(self._on_connect_clicked)
         row1.addWidget(self.connect_btn)
 
-        self.stop_btn = QPushButton("Stop")
+        self.stop_btn = QPushButton("Disconnetti")
         self.stop_btn.setObjectName("DangerBtn")
+        self.stop_btn.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
         self.stop_btn.setEnabled(False)
         self.stop_btn.clicked.connect(self.stop_requested.emit)
         row1.addWidget(self.stop_btn)
 
-        # Fullscreen accessible exit button (visible strictly while in FULLSCREEN mode)
         self.fullscreen_exit_btn = QPushButton("Esci Schermo Intero (ESC)")
         self.fullscreen_exit_btn.setObjectName("SecondaryBtn")
         self.fullscreen_exit_btn.setSizePolicy(
@@ -161,12 +123,11 @@ class ConnectionPanel(QGroupBox):
         self.fullscreen_exit_btn.clicked.connect(self.exit_fullscreen_requested.emit)
         row1.addWidget(self.fullscreen_exit_btn)
 
-        # Always-accessible top-right Settings gear button (DISPLAY-01)
         self.settings_btn = QPushButton()
         self.settings_btn.setObjectName("SettingsGearBtn")
         self.settings_btn.setIcon(build_gear_icon(18, COLORS["text_primary"]))
         self.settings_btn.setIconSize(QSize(18, 18))
-        self.settings_btn.setToolTip("Impostazioni visualizzazione e applicazione")
+        self.settings_btn.setToolTip("Impostazioni visualizzazione")
         self.settings_btn.setAccessibleName("Impostazioni")
         self.settings_btn.setSizePolicy(
             QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
@@ -177,7 +138,7 @@ class ConnectionPanel(QGroupBox):
 
         root.addLayout(row1)
 
-        # Optional Direct USB-RS485 configuration strip (visible ONLY when DIRECT_RS485 is selected)
+        # Row 2: Direct USB-RS485 parameters (visible when DIRECT_RS485 is selected)
         self.direct_rs485_container = QWidget()
         rs485_layout = QHBoxLayout(self.direct_rs485_container)
         rs485_layout.setContentsMargins(0, 2, 0, 2)
@@ -220,42 +181,43 @@ class ConnectionPanel(QGroupBox):
         rs485_layout.addWidget(self.cu_nominal_label)
         rs485_layout.addStretch(1)
 
-        self.direct_rs485_container.setVisible(False)
+        self.direct_rs485_container.setVisible(True)
         root.addWidget(self.direct_rs485_container)
 
-        # Row 2: Connection status badge, device/sensor status, RX indicator, Rate, Errors
-        row2 = QHBoxLayout()
-        row2.setSpacing(12)
+        # Row 3: Connection status badge, sensor status, RX indicator, effective rate, errors
+        row3 = QHBoxLayout()
+        row3.setSpacing(12)
 
-        row2.addWidget(QLabel("Stato:"))
+        row3.addWidget(QLabel("Stato:"))
         self.conn_badge = QLabel("DISCONNESSO")
         self.conn_badge.setStyleSheet(build_badge_style(COLORS["muted"], "#FFFFFF"))
-        row2.addWidget(self.conn_badge)
+        row3.addWidget(self.conn_badge)
 
         self.sensor_comm_label = QLabel("Sensore: Disconnesso")
         self.sensor_comm_label.setStyleSheet(f"color: {COLORS['text_secondary']};")
         self.sensor_comm_label.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
         )
-        row2.addWidget(self.sensor_comm_label, stretch=1)
+        row3.addWidget(self.sensor_comm_label, stretch=1)
 
         self.port_desc_label = QLabel("")
         self.port_desc_label.setStyleSheet(f"color: {COLORS['text_secondary']};")
-        row2.addWidget(self.port_desc_label)
+        row3.addWidget(self.port_desc_label)
 
         self.rx_led = QLabel("● RX")
         self.rx_led.setStyleSheet(f"color: {COLORS['muted']}; font-weight: 700;")
-        row2.addWidget(self.rx_led)
+        row3.addWidget(self.rx_led)
 
-        self.rate_label = QLabel("Frequenza reale: — Hz")
+        self.rate_label = QLabel("Frequenza reale: N/D")
         self.rate_label.setStyleSheet("font-weight: 600;")
-        row2.addWidget(self.rate_label)
+        row3.addWidget(self.rate_label)
 
         self.errors_label = QLabel("Errori: 0")
         self.errors_label.setStyleSheet(f"color: {COLORS['text_secondary']}; font-weight: 600;")
-        row2.addWidget(self.errors_label)
+        row3.addWidget(self.errors_label)
 
-        root.addLayout(row2)
+        root.addLayout(row3)
+        self._on_mode_changed()
 
     @property
     def selected_source_type(self) -> DataSourceType:
@@ -276,23 +238,6 @@ class ConnectionPanel(QGroupBox):
 
     def set_fullscreen_active(self, active: bool) -> None:
         self.fullscreen_exit_btn.setVisible(bool(active))
-
-    def set_simulation_mode(
-        self,
-        enabled: bool,
-        scenario: str | None = None,
-        seed: int | None = None,
-    ) -> None:
-        target = DataSourceType.SIMULATION.value if enabled else DataSourceType.HARDWARE.value
-        idx = self.mode_combo.findData(target)
-        if idx >= 0:
-            self.mode_combo.setCurrentIndex(idx)
-        if scenario:
-            sidx = self.scenario_combo.findData(scenario)
-            if sidx >= 0:
-                self.scenario_combo.setCurrentIndex(sidx)
-        if seed is not None:
-            self.sim_seed_spin.setValue(int(seed))
 
     def refresh_ports(self) -> None:
         current_dev = self.port_combo.currentData()
@@ -335,35 +280,18 @@ class ConnectionPanel(QGroupBox):
             self.cu_nominal_label.setText("Nominale: —")
 
     def _on_mode_changed(self) -> None:
-        mode = str(self.mode_combo.currentData())
-        is_sim = mode == DataSourceType.SIMULATION.value
-        is_direct = mode == DataSourceType.DIRECT_RS485.value
-        self.hw_container.setVisible(not is_sim)
+        is_direct = str(self.mode_combo.currentData()) == DataSourceType.DIRECT_RS485.value
         self.direct_rs485_container.setVisible(is_direct)
-        self.sim_container.setVisible(is_sim)
-        self.port_desc_label.setVisible(not is_sim)
-        if is_sim:
-            self.connect_btn.setText("Avvia Simulatore")
-        elif is_direct:
-            self.connect_btn.setText("Connetti Direct RS485")
-        else:
-            self.connect_btn.setText("Connetti FT702LT")
+        self.connect_btn.setText("Connetti" if is_direct else "Connetti Arduino")
 
     def _on_connect_clicked(self) -> None:
-        mode = str(self.mode_combo.currentData())
-        if mode == DataSourceType.SIMULATION.value:
-            scenario = str(self.scenario_combo.currentData())
-            rate_hz = float(self.sim_rate_spin.value())
-            seed = int(self.sim_seed_spin.value())
-            self.connect_simulation_requested.emit(scenario, rate_hz, seed)
-        elif mode == DataSourceType.DIRECT_RS485.value:
-            port = str(self.port_combo.currentData() or "")
+        port = str(self.port_combo.currentData() or "")
+        if str(self.mode_combo.currentData()) == DataSourceType.DIRECT_RS485.value:
             baud = int(self.rs485_baud_combo.currentData() or 19200)
             enable_cu = bool(self.cu_enable_checkbox.isChecked())
             interval_s = float(self.cu_interval_spin.value())
             self.connect_direct_rs485_requested.emit(port, baud, enable_cu, interval_s)
         else:
-            port = str(self.port_combo.currentData() or "")
             self.connect_hardware_requested.emit(port)
 
     def update_status(
@@ -419,13 +347,6 @@ class ConnectionPanel(QGroupBox):
             self.rs485_baud_combo.setEnabled(not is_active)
             self.cu_enable_checkbox.setEnabled(not is_active)
             self.cu_interval_spin.setEnabled(not is_active)
-            self.scenario_combo.setEnabled(not is_active)
-            self.sim_rate_spin.setEnabled(not is_active)
-            self.sim_seed_spin.setEnabled(not is_active)
-
-        show_sim = is_active and source_type == DataSourceType.SIMULATION
-        if self.sim_banner.isVisible() != show_sim:
-            self.sim_banner.setVisible(show_sim)
 
         if diag.is_stale and is_active:
             comm_txt = (
@@ -442,7 +363,6 @@ class ConnectionPanel(QGroupBox):
         if self.sensor_comm_label.styleSheet() != comm_css:
             self.sensor_comm_label.setStyleSheet(comm_css)
 
-        # Pulse RX indicator when new packets arrive (text glyph toggle avoids per-packet QSS reparse!)
         if diag.total_queries > self._last_rx_total:
             self._last_rx_total = diag.total_queries
             self._rx_blink = not self._rx_blink
@@ -464,7 +384,7 @@ class ConnectionPanel(QGroupBox):
         elif is_active:
             rate_txt = f"Frequenza reale: {diag.effective_rate_hz:.2f} Hz"
         else:
-            rate_txt = "Frequenza reale: — Hz"
+            rate_txt = "Frequenza reale: N/D"
         if self.rate_label.text() != rate_txt:
             self.rate_label.setText(rate_txt)
 

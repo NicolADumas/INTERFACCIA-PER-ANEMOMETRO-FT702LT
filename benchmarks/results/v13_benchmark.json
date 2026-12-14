@@ -1,0 +1,53 @@
+{
+  "version": "1.3.0",
+  "mode": "software_mock_benchmark",
+  "hardware_validated": false,
+  "duration_per_scenario_s": 30.0,
+  "platform": "Windows-11-10.0.26300-SP0",
+  "python": "3.14.0",
+  "logical_cpus": 8,
+  "scenarios": {
+    "idle_disconnected": {
+      "wall_s": 30.01,
+      "cpu_single_core_pct": 0.83,
+      "cpu_total_pct": 0.1,
+      "threads": 2,
+      "handles": 266,
+      "working_set_mb": 119.79,
+      "private_mb": 309.26,
+      "private_delta_mb": 0.26
+    },
+    "live_direct_rs485_5hz": {
+      "wall_s": 30.01,
+      "cpu_single_core_pct": 4.95,
+      "cpu_total_pct": 0.62,
+      "threads": 3,
+      "handles": 269,
+      "working_set_mb": 120.16,
+      "private_mb": 309.72,
+      "private_delta_mb": -0.11,
+      "effective_rate_hz": 5.0,
+      "valid_responses": 158,
+      "dropped_samples": 0,
+      "queue_hwm": 1
+    },
+    "active_ram_measurement_5hz_ts1s": {
+      "wall_s": 30.01,
+      "cpu_single_core_pct": 9.37,
+      "cpu_total_pct": 1.17,
+      "threads": 3,
+      "handles": 269,
+      "working_set_mb": 120.67,
+      "private_mb": 309.72,
+      "private_delta_mb": 0.0,
+      "n_raw_samples": 150,
+      "n_lookup_rows": 30,
+      "n_lookup_in_ram": 30,
+      "dropped_samples": 0,
+      "queue_hwm": 1,
+      "speed_mean_mps": 8.8
+    }
+  },
+  "mainwindow_init_ms": 137.75,
+  "stray_disk_files": []
+}
