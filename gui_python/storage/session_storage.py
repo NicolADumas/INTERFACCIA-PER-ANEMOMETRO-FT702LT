@@ -89,6 +89,7 @@ CREATE TABLE IF NOT EXISTS lookup_rows (
 
 CREATE INDEX IF NOT EXISTS idx_raw_session_seq ON raw_samples(session_id, sequence_id);
 CREATE INDEX IF NOT EXISTS idx_lut_session_idx ON lookup_rows(session_id, sample_index);
+CREATE INDEX IF NOT EXISTS idx_lut_sample_idx ON lookup_rows(sample_index);
 
 CREATE TABLE IF NOT EXISTS campaign_segments (
     segment_id TEXT PRIMARY KEY,
@@ -700,19 +701,26 @@ class SessionStorage:
     ) -> list[LookupRow]:
         conn = sqlite3.connect(str(db_path), timeout=5.0)
         try:
+            # Covering-index deferred join: walks only idx_lut_sample_idx (sample_index, id)
+            # to skip offset rows without reading wide table pages or building a temp B-tree sort.
             cur = conn.execute(
                 """
-                SELECT session_id, sample_index, t_s, timestamp_utc,
-                       window_start_s, window_end_s, arduino_ms,
-                       received_timestamp_utc, sample_age_ms,
-                       wind_speed_mps, wind_dir_raw_deg, wind_dir_corrected_deg,
-                       sensor_status, checksum_ok, is_valid, quality_code,
-                       n_received, n_valid, n_invalid,
-                       speed_min_mps, speed_max_mps, speed_std_mps,
-                       direction_resultant, source
-                FROM lookup_rows
-                ORDER BY sample_index ASC
-                LIMIT ? OFFSET ?
+                SELECT r.session_id, r.sample_index, r.t_s, r.timestamp_utc,
+                       r.window_start_s, r.window_end_s, r.arduino_ms,
+                       r.received_timestamp_utc, r.sample_age_ms,
+                       r.wind_speed_mps, r.wind_dir_raw_deg, r.wind_dir_corrected_deg,
+                       r.sensor_status, r.checksum_ok, r.is_valid, r.quality_code,
+                       r.n_received, r.n_valid, r.n_invalid,
+                       r.speed_min_mps, r.speed_max_mps, r.speed_std_mps,
+                       r.direction_resultant, r.source
+                FROM (
+                    SELECT id
+                    FROM lookup_rows
+                    ORDER BY sample_index ASC
+                    LIMIT ? OFFSET ?
+                ) AS page_ids
+                JOIN lookup_rows AS r ON r.id = page_ids.id
+                ORDER BY r.sample_index ASC
                 """,
                 (int(limit), int(offset)),
             )

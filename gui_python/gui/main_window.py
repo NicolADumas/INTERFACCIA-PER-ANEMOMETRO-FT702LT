@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
 )
 
 from gui_python.acquisition.acquisition_controller import AcquisitionController
+from gui_python.communication.direct_rs485_source import DirectRS485DataSource
 from gui_python.communication.serial_worker import SerialDataSource
 from gui_python.core.config import AppConfig
 from gui_python.core.models import (
@@ -155,6 +156,8 @@ class MainWindow(QMainWindow):
         self._last_lut_rev: int = -1
         self._last_stats_rev: int = -1
         self._last_diag_rev: int = -1
+        self._last_stats_update_mono: float = 0.0
+        self._last_diag_update_mono: float = 0.0
         self._render_suspended_minimized: bool = False
         self.gui_rendered_ticks: int = 0
         self.gui_skipped_ticks: int = 0
@@ -641,7 +644,10 @@ class MainWindow(QMainWindow):
     def open_display_settings_dialog(self) -> None:
         """Open the modal Settings dialog (triggered by top-right gear button)."""
         dlg = self.create_display_settings_dialog()
-        dlg.exec()
+        try:
+            dlg.exec()
+        finally:
+            dlg.deleteLater()
 
     def _apply_responsive_profile(self, tokens: DesignTokens, metrics: ScreenMetrics) -> None:
         """Apply centralized DesignTokens & single-instance layout arrangement.
@@ -903,6 +909,7 @@ class MainWindow(QMainWindow):
 
     def _connect_signals(self) -> None:
         self.connection_panel.connect_hardware_requested.connect(self._connect_hardware)
+        self.connection_panel.connect_direct_rs485_requested.connect(self._connect_direct_rs485)
         self.connection_panel.connect_simulation_requested.connect(self._connect_simulation)
         self.connection_panel.stop_requested.connect(self._stop_connection)
         self.connection_panel.settings_requested.connect(self.open_display_settings_dialog)
@@ -964,6 +971,34 @@ class MainWindow(QMainWindow):
             event_queue=self._controller.event_queue,
             ready_timeout_s=self._config.serial.ready_timeout_s,
             read_timeout_s=self._config.serial.read_timeout_s,
+            direction_offset_deg=self._controller.app_state.direction_offset_deg,
+            calm_threshold_mps=self._config.acquisition.calm_speed_threshold_mps,
+            on_queue_overflow=self._controller.notify_sample_queue_overflow,
+        )
+        self._controller.connect_source(source)
+
+    def _connect_direct_rs485(
+        self, port: str, baud_rate: int, enable_cu: bool, interval_s: float
+    ) -> None:
+        if not port:
+            QMessageBox.warning(
+                self,
+                "Porta COM mancante",
+                "Nessuna porta COM selezionata. Collegare il convertitore DSD TECH USB-RS485 "
+                "e premere 'Aggiorna porte', oppure selezionare manualmente la modalità Simulazione.",
+            )
+            self.connection_panel.refresh_ports()
+            return
+
+        self.plot_widget.reset_origin()
+        source = DirectRS485DataSource(
+            port=port,
+            baud_rate=baud_rate,
+            event_queue=self._controller.event_queue,
+            enable_cu=enable_cu,
+            acquisition_interval_s=interval_s,
+            listener_id=self._config.serial.listener_id,
+            talker_id=self._config.serial.talker_id,
             direction_offset_deg=self._controller.app_state.direction_offset_deg,
             calm_threshold_mps=self._config.acquisition.calm_speed_threshold_mps,
             on_queue_overflow=self._controller.notify_sample_queue_overflow,
@@ -1276,7 +1311,8 @@ class MainWindow(QMainWindow):
                 db_path=sm.current_db_path,
             )
 
-        # 7. Statistics & Export availability (check DB existence only when session_rev changes!)
+        # 7. Statistics & Export availability (decoupled cadence: max 2 Hz in steady flow, instant on session/tab change)
+        now_mono = time.monotonic()
         session_changed = force or prev_revs is None or (revs.session_rev != prev_revs.session_rev)
         if session_changed:
             can_export = sm.current_db_path is not None and sm.current_db_path.exists()
@@ -1284,26 +1320,41 @@ class MainWindow(QMainWindow):
 
         stats_changed = session_changed or (revs.stats_rev != self._last_stats_rev)
         if stats_changed and self._is_lower_panel_active(self.statistics_panel):
-            self._last_stats_rev = revs.stats_rev
-            stats = self._controller.get_session_statistics(basis=basis)
-            self.statistics_panel.update_statistics(stats)
+            if force or session_changed or (now_mono - self._last_stats_update_mono) >= 0.5:
+                self._last_stats_rev = revs.stats_rev
+                self._last_stats_update_mono = now_mono
+                stats = self._controller.get_session_statistics(basis=basis)
+                self.statistics_panel.update_statistics(stats)
 
-        # 8. Diagnostics (ONLY when visible/active tab)
-        diag_changed = force or prev_revs is None or (
-            revs.diagnostics_rev != self._last_diag_rev
-            or revs.connection_rev != prev_revs.connection_rev
+        # 8. Diagnostics (decoupled cadence: max 1 Hz in nominal flow, instant on conn/session/CRITICAL/tab change)
+        conn_or_session_changed = force or prev_revs is None or (
+            revs.connection_rev != prev_revs.connection_rev
             or revs.session_rev != prev_revs.session_rev
         )
+        diag_changed = conn_or_session_changed or (revs.diagnostics_rev != self._last_diag_rev)
         if diag_changed and self._is_lower_panel_active(self.diagnostics_panel):
-            self._last_diag_rev = revs.diagnostics_rev
-            allow_diag_cmds = (
-                self._controller.is_connected_and_operational()
-                and counters.state != SessionState.RECORDING
-            )
-            self.diagnostics_panel.update_diagnostics(diag, allow_commands=allow_diag_cmds)
+            is_critical = diag.health_status.value == "CRITICAL"
+            if (
+                conn_or_session_changed
+                or is_critical
+                or (now_mono - self._last_diag_update_mono) >= 1.0
+            ):
+                self._last_diag_rev = revs.diagnostics_rev
+                self._last_diag_update_mono = now_mono
+                allow_diag_cmds = (
+                    self._controller.is_connected_and_operational()
+                    and counters.state != SessionState.RECORDING
+                    and state.source_type != DataSourceType.DIRECT_RS485
+                )
+                self.diagnostics_panel.update_diagnostics(diag, allow_commands=allow_diag_cmds)
 
         # 9. Status Bar permanent labels (zero-work guard avoids redundant repaints)
-        src_txt = "SIMULAZIONE" if state.source_type == DataSourceType.SIMULATION else "HARDWARE"
+        if state.source_type == DataSourceType.SIMULATION:
+            src_txt = "SIMULAZIONE"
+        elif state.source_type == DataSourceType.DIRECT_RS485:
+            src_txt = "DIRECT RS485"
+        else:
+            src_txt = "HARDWARE"
         src_full = f"Sorgente: {src_txt} ({conn_state.value})"
         if self.status_source_lbl.text() != src_full:
             self.status_source_lbl.setText(src_full)

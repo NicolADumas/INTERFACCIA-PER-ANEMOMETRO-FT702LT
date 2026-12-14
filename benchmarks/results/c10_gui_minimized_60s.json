@@ -1,0 +1,99 @@
+{
+  "qualification": "SMOKE_VALIDATED",
+  "gui_mode": "minimized",
+  "generated_utc": "2026-12-04T13:19:10+00:00",
+  "telemetry_jsonl": "benchmarks\\results\\c10_gui_minimized_60s.telemetry.jsonl",
+  "telemetry_points": 30,
+  "low_disk_aborted": false,
+  "config": {
+    "duration_s": 60.0,
+    "rate_hz": 5.0,
+    "sampling_period_s": 1.0,
+    "save_raw": true,
+    "scenario": "RANDOM_CONTROLLED",
+    "seed": 42,
+    "sample_interval_s": 2.0,
+    "min_disk_mb": 500.0
+  },
+  "summary": {
+    "wall_s": 60.03,
+    "cpu_1core_pct": 3.18,
+    "cpu_total_pct": 0.4,
+    "db_final_kb": 128.0,
+    "sqlite_integrity_ok": true,
+    "sqlite_integrity_msg": "ok",
+    "reconciliation": {
+      "total_attempts": 301,
+      "responses_received": 301,
+      "valid_samples": 301,
+      "invalid_samples": 0,
+      "duplicate_samples": 0,
+      "missed_deadlines": 0,
+      "dropped_sample_queue": 0,
+      "dropped_storage_queue": 0,
+      "raw_enqueued_storage": 299,
+      "raw_committed_storage": 299,
+      "lut_rows_generated": 59,
+      "lut_rows_committed": 59,
+      "interruptions_count": 0
+    },
+    "final_health": "OFFLINE",
+    "working_set_mb": {
+      "mean": 116.271,
+      "median": 116.2,
+      "p95": 116.54,
+      "p99": 116.56,
+      "max": 116.56,
+      "trend": {
+        "first_q_mean": 116.064,
+        "last_q_mean": 116.526,
+        "delta": 0.461
+      }
+    },
+    "private_mb": {
+      "mean": 306.443,
+      "median": 306.38,
+      "p95": 306.64,
+      "p99": 306.64,
+      "max": 306.64,
+      "trend": {
+        "first_q_mean": 306.31,
+        "last_q_mean": 306.624,
+        "delta": 0.314
+      }
+    },
+    "handles": {
+      "mean": 253.517,
+      "median": 254.0,
+      "p95": 254.0,
+      "p99": 254.0,
+      "max": 254.0,
+      "trend": {
+        "first_q_mean": 252.857,
+        "last_q_mean": 254.0,
+        "delta": 1.143
+      }
+    },
+    "threads": {
+      "mean": 4.0,
+      "median": 4.0,
+      "p95": 4.0,
+      "p99": 4.0,
+      "max": 4.0
+    },
+    "jitter_avg_ms": {
+      "mean": 5.686,
+      "median": 5.61,
+      "p95": 6.97,
+      "p99": 7.51,
+      "max": 7.51
+    },
+    "commit_ms": {
+      "mean": 0.585,
+      "median": 0.38,
+      "p95": 2.107,
+      "p99": 2.206,
+      "max": 2.206
+    }
+  }
+}

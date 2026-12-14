@@ -12,6 +12,7 @@ import time
 from typing import Callable, Optional
 
 from gui_python.acquisition.acquisition_buffer import AcquisitionBuffer
+from gui_python.acquisition.campaign_manager import CampaignManager, CampaignMetadata
 from gui_python.acquisition.reconnect_manager import ReconnectManager, ReconnectPolicy
 from gui_python.acquisition.session_manager import SessionManager, SessionSummaryCounters
 from gui_python.analysis.wind_statistics import WindStatistics
@@ -136,8 +137,13 @@ class AcquisitionController:
         self._cached_disk_free_mb: Optional[float] = None
         self._last_disk_check_mono: float = 0.0
         self._reconnect_manager = ReconnectManager(ReconnectPolicy(enabled=False))
+        self._campaign_manager = CampaignManager(self._recordings_dir)
 
         self._start_dispatcher()
+
+    @property
+    def campaign_manager(self) -> CampaignManager:
+        return self._campaign_manager
 
     @property
     def reconnect_manager(self) -> ReconnectManager:
@@ -146,6 +152,86 @@ class AcquisitionController:
     def set_reconnect_policy(self, policy: ReconnectPolicy) -> None:
         """Configure opt-in hardware reconnect policy (NEVER enables simulation fallback)."""
         self._reconnect_manager.set_policy(policy)
+
+    def start_campaign(
+        self,
+        *,
+        name: str,
+        planned_duration_days: float = 1.0,
+        sampling_period_s: float = 1.0,
+        sampling_mode: SamplingMode = SamplingMode.SNAPSHOT,
+        save_raw_enabled: bool = True,
+        operator: Optional[OperatorMetadata] = None,
+    ) -> CampaignMetadata:
+        """Create and activate a long-running multi-segment campaign linked to this controller (C11)."""
+        meta, _ = self._campaign_manager.create_campaign(
+            name=name,
+            planned_duration_days=planned_duration_days,
+            sampling_period_s=sampling_period_s,
+            sampling_mode=sampling_mode,
+            save_raw_enabled=save_raw_enabled,
+            direction_offset_deg=self._state.direction_offset_deg,
+            direction_reference=self._state.direction_reference,
+            operator=operator,
+        )
+        self._log(f"Campagna attivata: {meta.campaign_id} ({meta.name})")
+        return meta
+
+    def close_campaign(self, reason: str = "USER_STOP") -> Optional[CampaignMetadata]:
+        """Finalize any active measurement and close the active campaign cleanly (C11)."""
+        if self._session_manager.is_recording:
+            self.stop_measurement(reason=reason)
+        closed = self._campaign_manager.close_campaign(status="COMPLETED", reason=reason)
+        if closed is not None:
+            self._log(f"Campagna chiusa: {closed.campaign_id}")
+        return closed
+
+    def attempt_authorized_reconnect(
+        self,
+        *,
+        port_factory: Callable[[str], DataSource],
+        available_ports: Optional[list[str]] = None,
+        now_mono: Optional[float] = None,
+    ) -> tuple[bool, str]:
+        """Execute one opt-in authorized hardware reconnect step if scheduled and safe (C11)."""
+        if not self._reconnect_manager.should_attempt_now(now_mono=now_mono):
+            return False, "NOT_DUE"
+        target_port = self._reconnect_manager.authorized_port or ""
+        ok_port, reason = self._reconnect_manager.validate_candidate_port(
+            target_port, available_ports=available_ports
+        )
+        if not ok_port:
+            self._reconnect_manager.record_attempt_result(
+                succeeded=False, reason=reason, now_mono=now_mono
+            )
+            self._record_fault(
+                "RECONNECT_REJECTED",
+                "ReconnectManager",
+                reason,
+                FaultSeverity.WARNING,
+            )
+            return False, reason
+        try:
+            src = port_factory(target_port)
+            if not src.source_type.is_hardware:
+                raise ValueError("Reconnect strictly forbids non-hardware data sources.")
+            self.connect_source(src)
+            self._reconnect_manager.record_attempt_result(
+                succeeded=True, reason="RECONNECTED", now_mono=now_mono
+            )
+            self._log(f"Riconnessione hardware autorizzata completata su {target_port}.")
+            return True, "RECONNECTED"
+        except Exception as exc:
+            self._reconnect_manager.record_attempt_result(
+                succeeded=False, reason=str(exc), now_mono=now_mono
+            )
+            self._record_fault(
+                "RECONNECT_FAILED",
+                "ReconnectManager",
+                f"Tentativo riconnessione su {target_port} fallito: {exc}",
+                FaultSeverity.RECOVERABLE,
+            )
+            return False, str(exc)
 
     @property
     def app_state(self) -> ApplicationState:
@@ -203,13 +289,32 @@ class AcquisitionController:
             self._sim_seed = simulation_seed
 
             self._state.set_source_type(source.source_type)
-            self._state.update_device_info(com_port=source.port_label)
+            if source.source_type == DataSourceType.DIRECT_RS485:
+                self._state.update_device_info(
+                    firmware_version="Direct USB-RS485",
+                    rs485_baud=int(getattr(source, "rs485_baud", self._config.serial.rs485_baud)),
+                    nominal_poll_ms=int(
+                        getattr(source, "nominal_poll_ms", self._config.serial.poll_interval_ms)
+                    ),
+                    listener_id=str(getattr(source, "listener_id", self._config.serial.listener_id)),
+                    talker_id=str(getattr(source, "talker_id", self._config.serial.talker_id)),
+                    com_port=source.port_label,
+                )
+            else:
+                self._state.update_device_info(
+                    firmware_version="unknown",
+                    rs485_baud=self._config.serial.rs485_baud,
+                    nominal_poll_ms=self._config.serial.poll_interval_ms,
+                    listener_id=self._config.serial.listener_id,
+                    talker_id=self._config.serial.talker_id,
+                    com_port=source.port_label,
+                )
             self._state.set_connection_state(
                 ConnectionState.CONNECTING,
                 f"Connessione a {source.port_label}...",
             )
             source.set_direction_offset(self._state.direction_offset_deg)
-            if source.source_type == DataSourceType.HARDWARE and source.port_label:
+            if source.source_type.is_hardware and source.port_label:
                 self._reconnect_manager.authorize_hardware_port(source.port_label)
             else:
                 self._reconnect_manager.revoke()
@@ -325,6 +430,17 @@ class AcquisitionController:
             operator_metadata=operator_metadata,
         )
         self._state.set_session_state(SessionState.RECORDING, meta.session_id)
+        if (
+            self._campaign_manager.active_campaign is not None
+            and self._session_manager.current_db_path is not None
+        ):
+            self._campaign_manager.open_segment(
+                session_id=meta.session_id,
+                db_path=self._session_manager.current_db_path,
+                source=self._state.source_type,
+                sampling_period_s=sampling_period_s,
+                sampling_mode=sampling_mode,
+            )
         with self._diag_lock:
             self._diag.storage_state = f"REGISTRAZIONE ({meta.session_id})"
         self._bump_rev(diag=True)
@@ -340,6 +456,15 @@ class AcquisitionController:
             effective_poll_hz=self.get_diagnostics().effective_rate_hz,
         )
         self._state.set_session_state(self._session_manager.state)
+        if meta is not None and self._campaign_manager.active_campaign is not None:
+            self._campaign_manager.close_active_segment(
+                status="COMPLETED",
+                reason=reason,
+                n_raw_samples=meta.n_samples_received,
+                n_lookup_rows=meta.n_lookup_rows,
+                n_valid_samples=meta.n_samples_valid,
+                n_missing_lut=meta.n_samples_missing,
+            )
         with self._diag_lock:
             self._diag.storage_state = f"COMPLETATA ({meta.session_id})" if meta else "INATTIVO"
         self._bump_rev(diag=True)
@@ -665,6 +790,7 @@ class AcquisitionController:
                 self._diag.last_error_message = "ARDUINO_RESET rilevato"
             self._log("ATTENZIONE: rilevato reset inatteso di Arduino.")
             if self._session_manager.is_recording:
+                self._notify_campaign_interruption("ARDUINO_RESET")
                 self._session_manager.stop_session(
                     reason="ARDUINO_RESET",
                     interrupted=True,
@@ -725,7 +851,11 @@ class AcquisitionController:
                 self._consecutive_errors = 0
                 prev_st = self._state.connection_state
                 self._state.set_connection_state(ConnectionState.LIVE, "Acquisizione LIVE")
-                self._diag.arduino_state = "ATTIVO"
+                self._diag.arduino_state = (
+                    "ATTIVO (Direct RS485)"
+                    if sample.source == DataSourceType.DIRECT_RS485
+                    else "ATTIVO"
+                )
                 if prev_st != ConnectionState.LIVE:
                     self._bump_rev(conn=True)
             else:
@@ -767,6 +897,18 @@ class AcquisitionController:
             self._diag.frame_errors += 1
         self._diag.last_error_message = f"{qc.value} (status={st})"
 
+    def _notify_campaign_interruption(self, reason: str) -> None:
+        if self._campaign_manager.active_campaign is None:
+            return
+        cnt = self._session_manager.get_counters()
+        self._campaign_manager.record_interruption(
+            reason=reason,
+            n_raw_samples=cnt.n_raw_samples,
+            n_lookup_rows=cnt.n_lookup_rows,
+            n_valid_samples=cnt.n_valid_samples,
+            n_missing_lut=cnt.n_missing_lut,
+        )
+
     def _handle_control_event(self, msg: ControlMessage) -> None:
         with self._diag_lock:
             self._diag.last_raw_message = msg.raw_line
@@ -783,6 +925,7 @@ class AcquisitionController:
                 with self._diag_lock:
                     self._diag.arduino_resets += 1
                     self._diag.last_error_message = "ARDUINO_RESET (#BOOT)"
+                self._notify_campaign_interruption("ARDUINO_RESET")
                 self._session_manager.stop_session(
                     reason="ARDUINO_RESET",
                     interrupted=True,
@@ -812,6 +955,11 @@ class AcquisitionController:
                 self._diag.arduino_state = "PRONTO"
             self._log("Arduino PRONTO (#READY).")
 
+        elif msg.kind == "CUE_SENT":
+            with self._diag_lock:
+                self._diag.arduino_state = "Direct RS485 (CU attivato)"
+            self._log(f"Direct RS485 comando CU inviato: {msg.raw_line}")
+
         else:
             self._log(f"Controllo dispositivo: {msg.raw_line}")
 
@@ -837,6 +985,7 @@ class AcquisitionController:
                     FaultSeverity.RECOVERABLE,
                     recovery_status="SESSION_INTERRUPTED",
                 )
+                self._notify_campaign_interruption(f"DISCONNECTED ({ev.detail})")
                 self._session_manager.stop_session(
                     reason=f"DISCONNECTED ({ev.detail})",
                     interrupted=True,
@@ -853,11 +1002,23 @@ class AcquisitionController:
             self._diag.last_error_message = f"{ev.code}: {ev.message}"
             if ev.code == "NON_ASCII":
                 self._diag.non_ascii_errors += 1
-            elif ev.code in ("MALFORMED_CSV", "LINE_TOO_LONG"):
+            elif ev.code in ("MALFORMED_CSV", "LINE_TOO_LONG", "FRAME_ERROR"):
                 self._diag.frame_errors += 1
+        self._record_fault(
+            ev.code,
+            "DataSource",
+            ev.message,
+            FaultSeverity.CRITICAL if ev.fatal else FaultSeverity.WARNING,
+        )
         self._log(f"Errore sorgente [{ev.code}]: {ev.message}")
 
+        if ev.code == "DISCONNECTED" and self._state.source_type.is_hardware:
+            port = str(self._state.device_info_snapshot().get("com_port", "") or "")
+            if port:
+                self._reconnect_manager.on_unexpected_disconnect(port, reason=ev.message)
+
         if ev.fatal and self._session_manager.is_recording:
+            self._notify_campaign_interruption(f"SOURCE_ERROR: {ev.code}")
             self._session_manager.stop_session(
                 reason=f"SOURCE_ERROR: {ev.code}",
                 interrupted=True,

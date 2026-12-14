@@ -75,15 +75,17 @@ def build_validated_sample(
     source: DataSourceType,
     direction_offset_deg: float = 0.0,
     calm_threshold_mps: float = 0.0,
+    valid_sensor_statuses: tuple[str, ...] = ("0",),
 ) -> WindSample:
     """Validate parsed fields and produce an immutable WindSample.
 
     Never converts missing values into 0.0.
     Preserves raw sensor status codes and raw direction during calm conditions.
+    Supports both FT702LT Polar status ('0') and NMEA MWV valid status ('A').
     """
     status_clean = sensor_status.strip()
 
-    # 1. Firmware diagnostic status (e.g., TIMEOUT, CHECKSUM_ERROR, FRAME_ERROR, ...)
+    # 1. Firmware/transport diagnostic status (e.g., TIMEOUT, CHECKSUM_ERROR, FRAME_ERROR, ...)
     if status_clean in FIRMWARE_DIAGNOSTIC_MAP:
         qcode = FIRMWARE_DIAGNOSTIC_MAP[status_clean]
         return WindSample(
@@ -122,7 +124,50 @@ def build_validated_sample(
             source=source,
         )
 
-    # 3. Missing numeric values or unverifiable checksum
+    # 3. Physical range check on any present numeric values (before sensor status check)
+    if (wind_speed_mps is not None and not validate_wind_speed(wind_speed_mps)) or (
+        wind_dir_raw_deg is not None and not validate_wind_direction(wind_dir_raw_deg)
+    ):
+        return WindSample(
+            sequence_id=sequence_id,
+            connection_id=connection_id,
+            arduino_ms=arduino_ms,
+            arduino_unwrapped_ms=arduino_unwrapped_ms,
+            received_monotonic_ns=received_monotonic_ns,
+            received_timestamp_utc=received_timestamp_utc,
+            wind_speed_mps=None,
+            wind_dir_raw_deg=None,
+            wind_dir_corrected_deg=None,
+            sensor_status=status_clean,
+            checksum_ok=checksum_ok,
+            is_valid=False,
+            quality_code=QualityCode.RANGE_ERROR,
+            source=source,
+        )
+
+    # 4. Sensor explicitly reports invalid status (e.g. Polar '1' or NMEA MWV 'V' with optional empty fields)
+    if checksum_ok is True and status_clean and status_clean not in valid_sensor_statuses:
+        speed_opt = float(wind_speed_mps) if wind_speed_mps is not None else None
+        dir_opt = int(wind_dir_raw_deg) if wind_dir_raw_deg is not None else None
+        corr_opt = apply_direction_offset(dir_opt, direction_offset_deg) if dir_opt is not None else None
+        return WindSample(
+            sequence_id=sequence_id,
+            connection_id=connection_id,
+            arduino_ms=arduino_ms,
+            arduino_unwrapped_ms=arduino_unwrapped_ms,
+            received_monotonic_ns=received_monotonic_ns,
+            received_timestamp_utc=received_timestamp_utc,
+            wind_speed_mps=speed_opt,
+            wind_dir_raw_deg=dir_opt,
+            wind_dir_corrected_deg=corr_opt,
+            sensor_status=status_clean,
+            checksum_ok=True,
+            is_valid=False,
+            quality_code=QualityCode.SENSOR_ERROR,
+            source=source,
+        )
+
+    # 5. Missing numeric values or unverifiable checksum
     if wind_speed_mps is None or wind_dir_raw_deg is None or checksum_ok is None:
         return WindSample(
             sequence_id=sequence_id,
@@ -141,31 +186,12 @@ def build_validated_sample(
             source=source,
         )
 
-    # 4. Physical range validation
-    if not validate_wind_speed(wind_speed_mps) or not validate_wind_direction(wind_dir_raw_deg):
-        return WindSample(
-            sequence_id=sequence_id,
-            connection_id=connection_id,
-            arduino_ms=arduino_ms,
-            arduino_unwrapped_ms=arduino_unwrapped_ms,
-            received_monotonic_ns=received_monotonic_ns,
-            received_timestamp_utc=received_timestamp_utc,
-            wind_speed_mps=None,
-            wind_dir_raw_deg=None,
-            wind_dir_corrected_deg=None,
-            sensor_status=status_clean,
-            checksum_ok=checksum_ok,
-            is_valid=False,
-            quality_code=QualityCode.RANGE_ERROR,
-            source=source,
-        )
-
     dir_int = int(wind_dir_raw_deg)
     speed_f = float(wind_speed_mps)
     corrected_dir = apply_direction_offset(dir_int, direction_offset_deg)
 
-    # 5. Sensor status check: only "0" is valid according to FT702LT Polar protocol
-    if status_clean != "0":
+    # 6. Sensor status check (defensive guard if status_clean was empty)
+    if status_clean not in valid_sensor_statuses:
         return WindSample(
             sequence_id=sequence_id,
             connection_id=connection_id,

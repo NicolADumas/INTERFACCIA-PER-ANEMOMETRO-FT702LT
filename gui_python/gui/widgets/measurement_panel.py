@@ -265,8 +265,11 @@ class MeasurementPanel(QGroupBox):
 
     def _open_metadata_dialog(self) -> None:
         dlg = OperatorMetadataDialog(self._operator_metadata, self)
-        if dlg.exec() == QDialog.DialogCode.Accepted:
-            self._operator_metadata = dlg.get_metadata()
+        try:
+            if dlg.exec() == QDialog.DialogCode.Accepted:
+                self._operator_metadata = dlg.get_metadata()
+        finally:
+            dlg.deleteLater()
 
     def _on_start_clicked(self) -> None:
         self.start_measurement_requested.emit(

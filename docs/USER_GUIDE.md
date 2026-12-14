@@ -58,7 +58,10 @@ e connettere la GUI in modalità Hardware alla porta `COM11`. Il **simulatore in
 
 ## 4. Procedura per Eseguire una Misurazione Sperimentale
 
-1. **Connessione**: selezionare *Hardware (Arduino/RS485)*, premere **Aggiorna porte**, scegliere la porta COM di Arduino Uno R3 e premere **Connetti FT702LT** (oppure scegliere *Simulazione* e uno dei 16 scenari).
+1. **Connessione**: nel pannello superiore scegliere una delle tre sorgenti mutuamente esclusive:
+   - *Hardware — Arduino (USB/RS485)* (predefinita all'avvio, disconnessa): premere **Aggiorna porte**, scegliere la porta COM di Arduino Uno R3 e premere **Connetti FT702LT**.
+   - *Hardware — Direct USB-RS485 (DSD TECH)* (senza Arduino né LabVIEW): scegliere la porta COM del convertitore DSD TECH, impostare **Baud RS485** (`19200` default, oppure `9600`/`38400`), lasciare *Attiva CU* deselezionato per ascolto passivo oppure attivarlo scegliendo l'*Intervallo acquisizione [s]* (multipli di `0,2 s`), quindi premere **Connetti Direct RS485**. Per cablaggio, protocollo NMEA `$WIMWV` e procedura di disattivazione CU (`$01,CUD`) consultare `docs/DIRECT_RS485_INTEGRATION_GUIDE.md` e `docs/DIRECT_RS485_PROTOCOL.md`.
+   - *Simulazione (senza hardware)*: scegliere uno dei 16 scenari, frequenza e seed, quindi premere **Avvia Simulatore**.
 2. **Verifica stato LIVE**: attendere che il badge passi a **LIVE** (verde). L'apertura della porta COM non equivale a sensore operativo: `LIVE` appare solo dopo una risposta valida del FT702LT.
 3. **Impostazione Offset Direzionale**: se il sensore non è allineato fisicamente al Nord geografico, impostare l'offset software nel pannello Bussola e scegliere il tipo di riferimento (*Relativo al sensore* o *Nord geografico verificato*). Il controllo viene bloccato durante la registrazione.
 4. **Configurazione Periodo di Misurazione**:

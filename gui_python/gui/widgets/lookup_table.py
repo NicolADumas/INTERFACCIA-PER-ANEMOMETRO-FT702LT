@@ -35,6 +35,16 @@ COLUMNS: tuple[tuple[str, str], ...] = (
 )
 
 
+# Preallocated QBrush constants avoid per-cell QBrush/QColor allocations during table repaints (C04)
+_BRUSH_INVALID = QBrush(QColor(127, 29, 29, 110))
+_BRUSH_PARTIAL = QBrush(QColor(120, 53, 15, 110))
+_BRUSH_CALM = QBrush(QColor(12, 74, 110, 90))
+_FG_INVALID = QBrush(QColor("#FCA5A5"))
+_FG_PARTIAL = QBrush(QColor("#FCD34D"))
+_ALIGN_CENTER = int(Qt.AlignmentFlag.AlignCenter)
+_ALIGN_LEFT = int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
+
+
 class LookupTableModel(QAbstractTableModel):
     """Dedicated Qt model backing QTableView without creating per-cell widgets."""
 
@@ -78,24 +88,22 @@ class LookupTableModel(QAbstractTableModel):
             return self._sort_value(row, col)
 
         if role == Qt.ItemDataRole.TextAlignmentRole:
-            if col in (0, 1, 3, 4, 5, 7):
-                return int(Qt.AlignmentFlag.AlignCenter)
-            return int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
+            return _ALIGN_CENTER if col in (0, 1, 3, 4, 5, 7) else _ALIGN_LEFT
 
         if role == Qt.ItemDataRole.BackgroundRole:
             if not row.is_valid:
-                return QBrush(QColor(127, 29, 29, 110))  # Soft red tint for invalid/missing
+                return _BRUSH_INVALID
             if row.quality_code == QualityCode.PARTIAL_VALID:
-                return QBrush(QColor(120, 53, 15, 110))  # Soft amber for partial quality
+                return _BRUSH_PARTIAL
             if row.quality_code == QualityCode.CALM:
-                return QBrush(QColor(12, 74, 110, 90))   # Soft blue tint for calm
+                return _BRUSH_CALM
             return None
 
         if role == Qt.ItemDataRole.ForegroundRole:
             if not row.is_valid:
-                return QBrush(QColor("#FCA5A5"))
+                return _FG_INVALID
             if row.quality_code == QualityCode.PARTIAL_VALID:
-                return QBrush(QColor("#FCD34D"))
+                return _FG_PARTIAL
             return None
 
         return None
@@ -316,19 +324,21 @@ class LookupTableWidget(QWidget):
             return
 
         self._last_rendered_count = total_rows
-        self.model.sync_live_rows(preview_rows)
+        changed = self.model.sync_live_rows(preview_rows)
 
         shown = len(preview_rows)
         if total_rows == 0:
-            self.info_label.setText("Nessun campione LUT acquisito")
+            info_txt = "Nessun campione LUT acquisito"
         elif total_rows > shown:
-            self.info_label.setText(
+            info_txt = (
                 f"Anteprima ultime {shown} righe su {total_rows} totali (dataset completo in SQLite)"
             )
         else:
-            self.info_label.setText(f"Righe Lookup Table: {total_rows}")
+            info_txt = f"Righe Lookup Table: {total_rows}"
+        if self.info_label.text() != info_txt:
+            self.info_label.setText(info_txt)
 
-        if self.autoscroll_cb.isChecked() and self.proxy.rowCount() > 0:
+        if changed and self.autoscroll_cb.isChecked() and self.proxy.rowCount() > 0:
             self.table.scrollToBottom()
         self._update_paging_controls()
 

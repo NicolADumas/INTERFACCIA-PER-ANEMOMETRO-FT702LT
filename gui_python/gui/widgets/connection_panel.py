@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QSize, Signal
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDoubleSpinBox,
     QGroupBox,
@@ -16,6 +17,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from gui_python.communication.direct_rs485_source import VALID_RS485_BAUD_RATES
+from gui_python.communication.ft702lt_direct_protocol import interval_seconds_to_cu_steps
 from gui_python.communication.port_manager import PortManager, SerialPortInfo
 from gui_python.core.models import ConnectionState, DataSourceType, DiagnosticsSnapshot
 from gui_python.gui.design_system import DesignTokens
@@ -36,6 +39,7 @@ class ConnectionPanel(QGroupBox):
     """
 
     connect_hardware_requested = Signal(str)
+    connect_direct_rs485_requested = Signal(str, int, bool, float)  # port, baud, enable_cu, interval_s
     connect_simulation_requested = Signal(str, float, int)  # scenario, rate_hz, seed
     stop_requested = Signal()
     settings_requested = Signal()
@@ -71,8 +75,11 @@ class ConnectionPanel(QGroupBox):
 
         row1.addWidget(QLabel("Modalità:"))
         self.mode_combo = QComboBox()
-        self.mode_combo.setMinimumWidth(190)
-        self.mode_combo.addItem("Hardware (Arduino/RS485)", DataSourceType.HARDWARE.value)
+        self.mode_combo.setMinimumWidth(220)
+        self.mode_combo.addItem("Hardware — Arduino (USB/RS485)", DataSourceType.HARDWARE.value)
+        self.mode_combo.addItem(
+            "Hardware — Direct USB-RS485 (DSD TECH)", DataSourceType.DIRECT_RS485.value
+        )
         self.mode_combo.addItem("Simulazione (senza hardware)", DataSourceType.SIMULATION.value)
         self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
         row1.addWidget(self.mode_combo)
@@ -170,6 +177,52 @@ class ConnectionPanel(QGroupBox):
 
         root.addLayout(row1)
 
+        # Optional Direct USB-RS485 configuration strip (visible ONLY when DIRECT_RS485 is selected)
+        self.direct_rs485_container = QWidget()
+        rs485_layout = QHBoxLayout(self.direct_rs485_container)
+        rs485_layout.setContentsMargins(0, 2, 0, 2)
+        rs485_layout.setSpacing(8)
+
+        rs485_layout.addWidget(QLabel("Baud RS485:"))
+        self.rs485_baud_combo = QComboBox()
+        self.rs485_baud_combo.setMinimumWidth(90)
+        for b in VALID_RS485_BAUD_RATES:
+            self.rs485_baud_combo.addItem(f"{b}", b)
+        idx_19200 = self.rs485_baud_combo.findData(19200)
+        if idx_19200 >= 0:
+            self.rs485_baud_combo.setCurrentIndex(idx_19200)
+        rs485_layout.addWidget(self.rs485_baud_combo)
+
+        self.cu_enable_checkbox = QCheckBox("Attiva CU")
+        self.cu_enable_checkbox.setChecked(False)
+        self.cu_enable_checkbox.setToolTip(
+            "Invia esplicitamente il comando $01,CUEsssss alla connessione per attivare "
+            "Continuous Update (se disattivo: ascolto passivo senza inviare comandi al sensore)."
+        )
+        rs485_layout.addWidget(self.cu_enable_checkbox)
+
+        rs485_layout.addWidget(QLabel("Intervallo acquisizione [s]:"))
+        self.cu_interval_spin = QDoubleSpinBox()
+        self.cu_interval_spin.setRange(0.2, 60.0)
+        self.cu_interval_spin.setSingleStep(0.2)
+        self.cu_interval_spin.setDecimals(1)
+        self.cu_interval_spin.setValue(0.2)
+        self.cu_interval_spin.setMinimumWidth(72)
+        self.cu_interval_spin.setToolTip(
+            "Intervallo del sensore FT702LT in multipli di 0,2 s (0,2 s = 5,0 Hz nominale). "
+            "Distinto dal periodo Ts della Lookup Table."
+        )
+        self.cu_interval_spin.valueChanged.connect(self._update_cu_nominal_preview)
+        rs485_layout.addWidget(self.cu_interval_spin)
+
+        self.cu_nominal_label = QLabel("Nominale: 5.00 Hz (CUE00001)")
+        self.cu_nominal_label.setStyleSheet(f"color: {COLORS['text_secondary']}; font-weight: 600;")
+        rs485_layout.addWidget(self.cu_nominal_label)
+        rs485_layout.addStretch(1)
+
+        self.direct_rs485_container.setVisible(False)
+        root.addWidget(self.direct_rs485_container)
+
         # Row 2: Connection status badge, device/sensor status, RX indicator, Rate, Errors
         row2 = QHBoxLayout()
         row2.setSpacing(12)
@@ -247,7 +300,7 @@ class ConnectionPanel(QGroupBox):
         self._ports = PortManager.list_available_ports()
         if not self._ports:
             self.port_combo.addItem("Nessuna porta COM rilevata", "")
-            self.port_desc_label.setText("Nessun Arduino rilevato")
+            self.port_desc_label.setText("Nessun dispositivo COM rilevato")
             return
 
         for p in self._ports:
@@ -271,20 +324,44 @@ class ConnectionPanel(QGroupBox):
         self.port_desc_label.setText("")
         self.port_desc_label.setToolTip("")
 
+    def _update_cu_nominal_preview(self) -> None:
+        val = float(self.cu_interval_spin.value())
+        try:
+            steps = interval_seconds_to_cu_steps(val)
+            eff_s = steps * 0.2
+            hz = 1.0 / eff_s if eff_s > 0 else 0.0
+            self.cu_nominal_label.setText(f"Nominale: {hz:.2f} Hz (CUE{steps:05d})")
+        except ValueError:
+            self.cu_nominal_label.setText("Nominale: —")
+
     def _on_mode_changed(self) -> None:
-        is_sim = self.mode_combo.currentData() == DataSourceType.SIMULATION.value
+        mode = str(self.mode_combo.currentData())
+        is_sim = mode == DataSourceType.SIMULATION.value
+        is_direct = mode == DataSourceType.DIRECT_RS485.value
         self.hw_container.setVisible(not is_sim)
+        self.direct_rs485_container.setVisible(is_direct)
         self.sim_container.setVisible(is_sim)
         self.port_desc_label.setVisible(not is_sim)
-        self.connect_btn.setText("Avvia Simulatore" if is_sim else "Connetti FT702LT")
+        if is_sim:
+            self.connect_btn.setText("Avvia Simulatore")
+        elif is_direct:
+            self.connect_btn.setText("Connetti Direct RS485")
+        else:
+            self.connect_btn.setText("Connetti FT702LT")
 
     def _on_connect_clicked(self) -> None:
-        is_sim = self.mode_combo.currentData() == DataSourceType.SIMULATION.value
-        if is_sim:
+        mode = str(self.mode_combo.currentData())
+        if mode == DataSourceType.SIMULATION.value:
             scenario = str(self.scenario_combo.currentData())
             rate_hz = float(self.sim_rate_spin.value())
             seed = int(self.sim_seed_spin.value())
             self.connect_simulation_requested.emit(scenario, rate_hz, seed)
+        elif mode == DataSourceType.DIRECT_RS485.value:
+            port = str(self.port_combo.currentData() or "")
+            baud = int(self.rs485_baud_combo.currentData() or 19200)
+            enable_cu = bool(self.cu_enable_checkbox.isChecked())
+            interval_s = float(self.cu_interval_spin.value())
+            self.connect_direct_rs485_requested.emit(port, baud, enable_cu, interval_s)
         else:
             port = str(self.port_combo.currentData() or "")
             self.connect_hardware_requested.emit(port)
@@ -339,6 +416,9 @@ class ConnectionPanel(QGroupBox):
             self.mode_combo.setEnabled(not is_active)
             self.port_combo.setEnabled(not is_active)
             self.refresh_btn.setEnabled(not is_active)
+            self.rs485_baud_combo.setEnabled(not is_active)
+            self.cu_enable_checkbox.setEnabled(not is_active)
+            self.cu_interval_spin.setEnabled(not is_active)
             self.scenario_combo.setEnabled(not is_active)
             self.sim_rate_spin.setEnabled(not is_active)
             self.sim_seed_spin.setEnabled(not is_active)
@@ -378,7 +458,13 @@ class ConnectionPanel(QGroupBox):
             if self.rx_led.text() != "● RX":
                 self.rx_led.setText("● RX")
 
-        rate_txt = f"Frequenza reale: {diag.effective_rate_hz:.2f} Hz" if is_active else "Frequenza reale: — Hz"
+        if is_active and source_type == DataSourceType.DIRECT_RS485:
+            nom_hz = 1.0 / max(0.2, float(self.cu_interval_spin.value()))
+            rate_txt = f"Frequenza reale: {diag.effective_rate_hz:.2f} Hz (nom. {nom_hz:.1f} Hz)"
+        elif is_active:
+            rate_txt = f"Frequenza reale: {diag.effective_rate_hz:.2f} Hz"
+        else:
+            rate_txt = "Frequenza reale: — Hz"
         if self.rate_label.text() != rate_txt:
             self.rate_label.setText(rate_txt)
 

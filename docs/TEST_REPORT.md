@@ -136,3 +136,18 @@
   - Endurance reali 1h / 8h / 24h / 72h / 7d: `NOT RUN` (runner pronto in `benchmarks/endurance_runner.py`).
   - Build `.exe` PyInstaller (`RELEASE-01..13`): `BLOCKED` (`PyInstaller` non installato in `.venv`; spec e batch pronti in `packaging/`).
 - **Report completi V1.2**: vedere `docs/v1.2/V1.2_FINAL_REPORT.md` e i report dedicati `P00`–`P12` in `docs/v1.2/`.
+
+## 7. Consolidamento V1.2.1 + Integrazione Direct USB-RS485 (DSD TECH)
+
+- **Suite di regressione globale (`pytest -v`)**: **`185 / 185 PASS`** (`0` fail, `0` skip, `0` xfail, durata `155.10 s`), composta da:
+  - `155 / 155` test preesistenti V1.0 + V1.1 + V1.2 (tutti preservati).
+  - `21 / 21` nuovi test V1.2.1 (`test_v121_gui_memory_lifecycle.py`, `test_v121_protocol_daq_correctness.py`, `test_v121_persistence_fault_injection.py`, `test_v121_campaign_diagnostics_integration.py`).
+  - `9 / 9` nuovi test Direct USB-RS485 (`tests/test_direct_rs485_integration.py`, copertura `RS485-01`..`RS485-28`).
+- **Benchmark dedicato Direct RS485 (`RS485-29`, `benchmarks/rs485_direct_bench.py`)**:
+  - Direct RS485 Live 5 Hz (`30 s`): **`8.44%`** CPU 1-core (`1.05%` totale), Working Set `115.31 MB` (`+0.36 MB`), `244` handle.
+  - Direct RS485 Registrazione Visibile 5 Hz, `Ts = 1 s` (`30 s`): **`13.54%`** CPU 1-core (`1.69%` totale), Working Set `105.68 MB`, `tracemalloc` peak **`0.243 MB`**, riconciliazione `303/303` validi, `150/150` raw, `30/30` LUT, `PRAGMA integrity_check = ok`.
+- **Endurance Real-Time V1.2.1 (`C10 SOAK-01`)**: `600.03 s` (`10 min` @ `5 Hz`, `Ts = 1 s`) -> qualifica **`ENDURANCE_VALIDATED_10MIN`**, CPU `1.02%` 1-core (`0.13%` totale), `3,001/3,001` validi, `2,998/2,998` raw, `599/599` LUT, SQLite `ok`, `0` drop, `0` leak thread/handle.
+- **Scalabilità SQLite V1.2.1 (`C09`)**: dataset reali fino a **7 giorni (`3,024,000` raw / `604,800` LUT, `597.74 MB`)**, export streaming CSV `O(1)` RAM (`0.675 MB` picco), paginazione 7d ottimizzata da `4,615.38 ms` a **`65.16 ms`** tramite indice `idx_lut_sample_idx` + deferred join.
+- **Knowledge Graph (`graphify update .`)**: `1,922` nodi · `6,087` archi · `83` community · `52` moduli Python · `0` cicli di importazione.
+- **Verifiche fisiche residue (`NOT RUN / BLOCKED`)**: test sul convertitore fisico DSD TECH USB-RS485 + FT702LT reale (`HW-RS485-01..05`), endurance reali `1h..7d`, e build `.exe` PyInstaller.
+- **Report dedicati**: vedere `docs/DIRECT_RS485_INTEGRATION_REPORT.md`, `docs/DIRECT_RS485_PROTOCOL.md` e `docs/DIRECT_RS485_INTEGRATION_GUIDE.md`.

@@ -9,7 +9,12 @@ from typing import Any, Optional
 
 class DataSourceType(str, Enum):
     HARDWARE = "HARDWARE"
+    DIRECT_RS485 = "DIRECT_RS485"
     SIMULATION = "SIMULATION"
+
+    @property
+    def is_hardware(self) -> bool:
+        return self in (DataSourceType.HARDWARE, DataSourceType.DIRECT_RS485)
 
 
 class QualityCode(str, Enum):

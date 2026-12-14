@@ -84,3 +84,11 @@ La presentazione desktop (`gui_python/gui/`) adotta un'architettura responsive e
   - `build_gear_icon()`: icona vettoriale a ingranaggio resa via `QPainter` per il pulsante sempre accessibile nell'angolo superiore destro di `ConnectionPanel`.
 - **`MainWindow` & `ResponsiveLayoutController`**:
   - Gestione atomica di `DisplaySettingsSnapshot` tramite `apply_display_settings()`, clamping sicuro entro `availableGeometry()` (`clamp_window_size_to_available()` + `_ensure_on_screen()`), profili manuali protetti da fallback geometrico (`resolve_effective_profile()`), modalità `Finestra`/`Massimizzata`/`Schermo intero` con uscita tramite `ESC` e pulsante grafico dedicato, persistenza retrocompatibile in `GuiPreferences` senza mai alterare l'avvio Hardware disconnesso né interrompere acquisizioni o registrazioni attive.
+
+## 6. Integrazione Direct USB-RS485 (DSD TECH) — Terza Sorgente Hardware
+
+- **Moduli aggiunti (`52` moduli Python totali, `0` cicli di importazione)**:
+  - `gui_python/communication/ft702lt_direct_protocol.py`: parser dedicato NMEA 0183 `MWV` (`$WIMWV,045,R,020.0,M,A*3D`) + riutilizzo opzionale Polar `WVP`, conversione intervallo Continuous Update (`CUE` in multipli di `0,2 s`, `00001..59999`), builder `CUD` documentato, e framing buffer limitato (`FT702LTStreamFramingBuffer`, `128 B/frame`, `512 B` RX buffer).
+  - `gui_python/communication/direct_rs485_source.py`: `DirectRS485DataSource(DataSource)` su thread PySerial dedicato (`19200`/`9600`/`38400` baud 8N1, ascolto passivo o attivazione esplicita `CUE`, nessun Arduino, nessun LabVIEW runtime, nessun TCP/IP).
+- **Pipeline DAQ unificata**: `DataSourceType.DIRECT_RS485` alimenta integralmente `AcquisitionController`, `AcquisitionBuffer`, `SamplingScheduler`, `PeriodLookupRecorder`, `SessionManager`, `SessionStorage` (SQLite autorevole con `source="DIRECT_RS485"` e `arduino_ms=NULL`), `CampaignManager`, `ReconnectManager` (hardware-only), `Exporter` e tutti i widget GUI senza alcuna pipeline parallela.
+- **Documentazione dedicata**: vedere `docs/DIRECT_RS485_PROTOCOL.md`, `docs/DIRECT_RS485_INTEGRATION_GUIDE.md` e `docs/DIRECT_RS485_INTEGRATION_REPORT.md`.

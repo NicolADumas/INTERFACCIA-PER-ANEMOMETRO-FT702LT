@@ -92,6 +92,8 @@ class WindSpeedPlotWidget(QGroupBox):
         self._out_of_scale_active: bool = False
         self._max_points: int = 2000
         self._last_render_key: Optional[tuple] = None
+        self._applied_x_range: Optional[tuple[float, float]] = None
+        self._applied_y_max: Optional[float] = None
         self.rendered_updates: int = 0
         self.skipped_updates: int = 0
 
@@ -243,7 +245,9 @@ class WindSpeedPlotWidget(QGroupBox):
             [],
             pen=pg.mkPen(color=COLORS["accent_cyan"], width=2),
             connect="finite",
+            antialias=False,
         )
+        self.speed_curve.setClipToView(True)
         layout.addWidget(self.speed_plot, stretch=3)
 
         # Optional Wind Direction Plot (linked X >= 0, wrap-safe across 359 <-> 0)
@@ -273,7 +277,9 @@ class WindSpeedPlotWidget(QGroupBox):
             [],
             pen=pg.mkPen(color=COLORS["warn_amber"], width=1.8),
             connect="finite",
+            antialias=False,
         )
+        self.dir_curve.setClipToView(True)
         layout.addWidget(self.dir_plot, stretch=2)
 
     # ------------------------------------------------------------------
@@ -384,6 +390,8 @@ class WindSpeedPlotWidget(QGroupBox):
         """Restore live X-axis tracking and active Y-axis scale cleanly."""
         self._live_follow = True
         self._last_render_key = None
+        self._applied_x_range = None
+        self._applied_y_max = None
         self.live_btn.setStyleSheet("")
         self._apply_live_x_range(self._last_t_now)
         if self._autoscale_y:
@@ -398,6 +406,8 @@ class WindSpeedPlotWidget(QGroupBox):
         self._auto_shrink_counter = 0
         self._live_follow = True
         self._last_render_key = None
+        self._applied_x_range = None
+        self._applied_y_max = None
         self.live_btn.setStyleSheet("")
         self.speed_curve.setData([], [])
         self.dir_curve.setData([], [])
@@ -504,8 +514,20 @@ class WindSpeedPlotWidget(QGroupBox):
     def _apply_live_x_range(self, t_now: float) -> None:
         t_pos = max(0.0, float(t_now))
         w = float(self._window_s)
-        x_min = max(0.0, t_pos - w)
-        x_max = max(w, t_pos)
+        if t_pos <= w:
+            x_min, x_max = 0.0, w
+        else:
+            # Quantize right edge to 1.0 s step (exact on integer seconds, 5x fewer AxisItem redraws at 5 Hz)
+            step = 1.0 if w >= 30.0 else 0.5
+            x_max = math.ceil((t_pos - 1e-6) / step) * step
+            x_min = max(0.0, x_max - w)
+        target = (x_min, x_max)
+        if self._applied_x_range is not None and (
+            abs(self._applied_x_range[0] - x_min) < 1e-6
+            and abs(self._applied_x_range[1] - x_max) < 1e-6
+        ):
+            return
+        self._applied_x_range = target
         self._programmatic_range_update = True
         try:
             self.speed_plot.setXRange(x_min, x_max, padding=0.0)
@@ -514,6 +536,9 @@ class WindSpeedPlotWidget(QGroupBox):
 
     def _apply_y_range(self, y_max: float) -> None:
         top = max(MIN_MANUAL_MAX_SPEED_MPS, float(y_max))
+        if self._applied_y_max is not None and abs(self._applied_y_max - top) < 1e-6:
+            return
+        self._applied_y_max = top
         self._programmatic_range_update = True
         try:
             vb = self.speed_plot.getViewBox()
@@ -610,6 +635,8 @@ class WindSpeedPlotWidget(QGroupBox):
             return
         self._live_follow = False
         self._last_render_key = None
+        self._applied_x_range = None
+        self._applied_y_max = None
         self.live_btn.setStyleSheet(
             f"background-color: {COLORS['warn_amber']}; color: #0B1220; font-weight: 700;"
         )

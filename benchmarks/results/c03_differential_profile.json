@@ -1,0 +1,700 @@
+{
+  "timestamp_utc": "2026-12-04T10:51:36.221273+00:00",
+  "git_commit": "0d7676f2bb85c5a220781d93628c9db00a7ef3cd",
+  "duration_per_case_s": 10.0,
+  "qpa_platform": "offscreen",
+  "cases": [
+    {
+      "case": "PROF-A1",
+      "description": "Live senza registrazione (t=0..15s, no X-scroll)",
+      "pre_fill_65s": false,
+      "wall_s": 10.005,
+      "process_cpu_s": 0.984,
+      "cpu_pct_single_core": 9.84,
+      "cpu_pct_total_system": 1.23,
+      "gui_rendered_ticks": 56,
+      "gui_skipped_ticks": 71,
+      "plot_rendered": 50,
+      "plot_skipped": 6,
+      "compass_rendered": 50,
+      "compass_skipped": 6,
+      "dial_paints": 45,
+      "diag_rendered": 0,
+      "cprofile_top20": [
+        {
+          "func": "threading.py:651(wait)",
+          "ncalls": 50,
+          "tottime_ms": 4.47,
+          "cumtime_ms": 19663.83
+        },
+        {
+          "func": "threading.py:337(wait)",
+          "ncalls": 99,
+          "tottime_ms": 47.24,
+          "cumtime_ms": 9741.88
+        },
+        {
+          "func": "~:0(<built-in method time.sleep>)",
+          "ncalls": 1687,
+          "tottime_ms": 8963.24,
+          "cumtime_ms": 8963.24
+        },
+        {
+          "func": "~:0(<built-in method processEvents>)",
+          "ncalls": 1687,
+          "tottime_ms": 404.94,
+          "cumtime_ms": 769.86
+        },
+        {
+          "func": "main_window.py:1186(_refresh_ui)",
+          "ncalls": 127,
+          "tottime_ms": 12.03,
+          "cumtime_ms": 158.86
+        },
+        {
+          "func": "GraphicsView.py:136(paintEvent)",
+          "ncalls": 50,
+          "tottime_ms": 1.31,
+          "cumtime_ms": 142.26
+        },
+        {
+          "func": "~:0(<function GraphicsView.paintEvent at 0x0000025C55FB50C0>)",
+          "ncalls": 50,
+          "tottime_ms": 11.93,
+          "cumtime_ms": 138.14
+        },
+        {
+          "func": "queue.py:180(get)",
+          "ncalls": 50,
+          "tottime_ms": 0.73,
+          "cumtime_ms": 131.36
+        },
+        {
+          "func": "v121_baseline_and_profile.py:126(_pump_window)",
+          "ncalls": 1,
+          "tottime_ms": 0.54,
+          "cumtime_ms": 124.2
+        },
+        {
+          "func": "wind_speed_plot.py:415(update_from_buffer)",
+          "ncalls": 56,
+          "tottime_ms": 6.84,
+          "cumtime_ms": 87.08
+        },
+        {
+          "func": "AxisItem.py:983(paint)",
+          "ncalls": 100,
+          "tottime_ms": 0.73,
+          "cumtime_ms": 75.1
+        },
+        {
+          "func": "~:0(<method 'play' of 'PySide6.QtGui.QPicture' objects>)",
+          "ncalls": 100,
+          "tottime_ms": 74.05,
+          "cumtime_ms": 74.05
+        },
+        {
+          "func": "PlotDataItem.py:1151(setData)",
+          "ncalls": 50,
+          "tottime_ms": 5.48,
+          "cumtime_ms": 44.5
+        },
+        {
+          "func": "debug.py:115(w)",
+          "ncalls": 50,
+          "tottime_ms": 0.27,
+          "cumtime_ms": 35.43
+        },
+        {
+          "func": "PlotCurveItem.py:942(paint)",
+          "ncalls": 50,
+          "tottime_ms": 2.04,
+          "cumtime_ms": 35.16
+        },
+        {
+          "func": "wind_compass.py:259(paintEvent)",
+          "ncalls": 45,
+          "tottime_ms": 9.88,
+          "cumtime_ms": 31.66
+        },
+        {
+          "func": "PlotDataItem.py:1325(updateItems)",
+          "ncalls": 50,
+          "tottime_ms": 2.42,
+          "cumtime_ms": 31.11
+        },
+        {
+          "func": "PlotCurveItem.py:416(boundingRect)",
+          "ncalls": 200,
+          "tottime_ms": 2.43,
+          "cumtime_ms": 29.21
+        },
+        {
+          "func": "simulated_source.py:157(_ingest_raw_line)",
+          "ncalls": 50,
+          "tottime_ms": 2.05,
+          "cumtime_ms": 23.54
+        },
+        {
+          "func": "PlotItem.py:318(method)",
+          "ncalls": 100,
+          "tottime_ms": 0.6,
+          "cumtime_ms": 18.54
+        }
+      ]
+    },
+    {
+      "case": "PROF-A2",
+      "description": "Live senza registrazione (t>60s, con X-scroll attivo)",
+      "pre_fill_65s": true,
+      "wall_s": 10.004,
+      "process_cpu_s": 2.656,
+      "cpu_pct_single_core": 26.55,
+      "cpu_pct_total_system": 3.32,
+      "gui_rendered_ticks": 59,
+      "gui_skipped_ticks": 68,
+      "plot_rendered": 50,
+      "plot_skipped": 9,
+      "compass_rendered": 50,
+      "compass_skipped": 9,
+      "dial_paints": 45,
+      "diag_rendered": 0,
+      "cprofile_top20": [
+        {
+          "func": "threading.py:651(wait)",
+          "ncalls": 50,
+          "tottime_ms": 4.63,
+          "cumtime_ms": 19659.66
+        },
+        {
+          "func": "threading.py:337(wait)",
+          "ncalls": 99,
+          "tottime_ms": 40.19,
+          "cumtime_ms": 9734.28
+        },
+        {
+          "func": "~:0(<built-in method time.sleep>)",
+          "ncalls": 1379,
+          "tottime_ms": 7257.37,
+          "cumtime_ms": 7257.37
+        },
+        {
+          "func": "~:0(<built-in method processEvents>)",
+          "ncalls": 1379,
+          "tottime_ms": 520.56,
+          "cumtime_ms": 2466.09
+        },
+        {
+          "func": "GraphicsView.py:136(paintEvent)",
+          "ncalls": 100,
+          "tottime_ms": 2.85,
+          "cumtime_ms": 1601.42
+        },
+        {
+          "func": "~:0(<function GraphicsView.paintEvent at 0x0000025C55FB50C0>)",
+          "ncalls": 100,
+          "tottime_ms": 66.55,
+          "cumtime_ms": 1568.46
+        },
+        {
+          "func": "debug.py:115(w)",
+          "ncalls": 100,
+          "tottime_ms": 0.62,
+          "cumtime_ms": 969.23
+        },
+        {
+          "func": "PlotCurveItem.py:942(paint)",
+          "ncalls": 100,
+          "tottime_ms": 5.04,
+          "cumtime_ms": 968.61
+        },
+        {
+          "func": "~:0(<method 'drawPath' of 'PySide6.QtGui.QPainter' objects>)",
+          "ncalls": 200,
+          "tottime_ms": 945.2,
+          "cumtime_ms": 945.2
+        },
+        {
+          "func": "AxisItem.py:983(paint)",
+          "ncalls": 200,
+          "tottime_ms": 8.14,
+          "cumtime_ms": 470.18
+        },
+        {
+          "func": "main_window.py:1186(_refresh_ui)",
+          "ncalls": 127,
+          "tottime_ms": 13.17,
+          "cumtime_ms": 262.09
+        },
+        {
+          "func": "AxisItem.py:1406(generateDrawSpecs)",
+          "ncalls": 50,
+          "tottime_ms": 51.97,
+          "cumtime_ms": 241.83
+        },
+        {
+          "func": "wind_speed_plot.py:415(update_from_buffer)",
+          "ncalls": 59,
+          "tottime_ms": 7.44,
+          "cumtime_ms": 187.85
+        },
+        {
+          "func": "~:0(<method 'play' of 'PySide6.QtGui.QPicture' objects>)",
+          "ncalls": 200,
+          "tottime_ms": 183.65,
+          "cumtime_ms": 183.65
+        },
+        {
+          "func": "queue.py:180(get)",
+          "ncalls": 50,
+          "tottime_ms": 0.8,
+          "cumtime_ms": 143.42
+        },
+        {
+          "func": "v121_baseline_and_profile.py:126(_pump_window)",
+          "ncalls": 1,
+          "tottime_ms": 0.49,
+          "cumtime_ms": 136.6
+        },
+        {
+          "func": "~:0(<method 'emit' of 'PySide6.QtCore.SignalInstance' objects>)",
+          "ncalls": 900,
+          "tottime_ms": 22.5,
+          "cumtime_ms": 136.53
+        },
+        {
+          "func": "PlotItem.py:318(method)",
+          "ncalls": 100,
+          "tottime_ms": 0.65,
+          "cumtime_ms": 119.98
+        },
+        {
+          "func": "ViewBox.py:540(setRange)",
+          "ncalls": 150,
+          "tottime_ms": 7.12,
+          "cumtime_ms": 118.58
+        },
+        {
+          "func": "wind_speed_plot.py:504(_apply_live_x_range)",
+          "ncalls": 50,
+          "tottime_ms": 0.85,
+          "cumtime_ms": 112.76
+        }
+      ]
+    },
+    {
+      "case": "PROF-B1",
+      "description": "Registrazione LUT visibile (t=0..15s, no X-scroll)",
+      "pre_fill_65s": false,
+      "wall_s": 10.003,
+      "process_cpu_s": 1.297,
+      "cpu_pct_single_core": 12.97,
+      "cpu_pct_total_system": 1.62,
+      "gui_rendered_ticks": 59,
+      "gui_skipped_ticks": 68,
+      "plot_rendered": 50,
+      "plot_skipped": 9,
+      "compass_rendered": 50,
+      "compass_skipped": 9,
+      "dial_paints": 45,
+      "diag_rendered": 0,
+      "cprofile_top20": [
+        {
+          "func": "threading.py:337(wait)",
+          "ncalls": 311,
+          "tottime_ms": 58.94,
+          "cumtime_ms": 9680.58
+        },
+        {
+          "func": "queue.py:180(get)",
+          "ncalls": 272,
+          "tottime_ms": 46.95,
+          "cumtime_ms": 9112.41
+        },
+        {
+          "func": "~:0(<built-in method time.sleep>)",
+          "ncalls": 1629,
+          "tottime_ms": 8097.7,
+          "cumtime_ms": 8097.71
+        },
+        {
+          "func": "~:0(<built-in method processEvents>)",
+          "ncalls": 1629,
+          "tottime_ms": 585.76,
+          "cumtime_ms": 1012.84
+        },
+        {
+          "func": "threading.py:651(wait)",
+          "ncalls": 49,
+          "tottime_ms": 1.07,
+          "cumtime_ms": 869.65
+        },
+        {
+          "func": "main_window.py:1186(_refresh_ui)",
+          "ncalls": 127,
+          "tottime_ms": 11.77,
+          "cumtime_ms": 169.76
+        },
+        {
+          "func": "GraphicsView.py:136(paintEvent)",
+          "ncalls": 50,
+          "tottime_ms": 1.21,
+          "cumtime_ms": 137.06
+        },
+        {
+          "func": "~:0(<function GraphicsView.paintEvent at 0x0000025C55FB50C0>)",
+          "ncalls": 50,
+          "tottime_ms": 11.89,
+          "cumtime_ms": 133.08
+        },
+        {
+          "func": "wind_speed_plot.py:415(update_from_buffer)",
+          "ncalls": 59,
+          "tottime_ms": 6.16,
+          "cumtime_ms": 80.48
+        },
+        {
+          "func": "AxisItem.py:983(paint)",
+          "ncalls": 100,
+          "tottime_ms": 0.85,
+          "cumtime_ms": 72.11
+        },
+        {
+          "func": "~:0(<method 'play' of 'PySide6.QtGui.QPicture' objects>)",
+          "ncalls": 100,
+          "tottime_ms": 70.94,
+          "cumtime_ms": 70.94
+        },
+        {
+          "func": "lookup_table.py:67(data)",
+          "ncalls": 5252,
+          "tottime_ms": 38.4,
+          "cumtime_ms": 57.01
+        },
+        {
+          "func": "PlotDataItem.py:1151(setData)",
+          "ncalls": 50,
+          "tottime_ms": 5.43,
+          "cumtime_ms": 43.68
+        },
+        {
+          "func": "v121_baseline_and_profile.py:126(_pump_window)",
+          "ncalls": 1,
+          "tottime_ms": 0.19,
+          "cumtime_ms": 37.41
+        },
+        {
+          "func": "debug.py:115(w)",
+          "ncalls": 50,
+          "tottime_ms": 0.28,
+          "cumtime_ms": 34.0
+        },
+        {
+          "func": "PlotCurveItem.py:942(paint)",
+          "ncalls": 50,
+          "tottime_ms": 2.15,
+          "cumtime_ms": 33.72
+        },
+        {
+          "func": "wind_compass.py:259(paintEvent)",
+          "ncalls": 45,
+          "tottime_ms": 9.82,
+          "cumtime_ms": 31.13
+        },
+        {
+          "func": "PlotDataItem.py:1325(updateItems)",
+          "ncalls": 50,
+          "tottime_ms": 2.42,
+          "cumtime_ms": 30.85
+        },
+        {
+          "func": "PlotCurveItem.py:416(boundingRect)",
+          "ncalls": 200,
+          "tottime_ms": 2.42,
+          "cumtime_ms": 29.35
+        },
+        {
+          "func": "session_storage.py:483(_do_commit)",
+          "ncalls": 10,
+          "tottime_ms": 0.72,
+          "cumtime_ms": 25.47
+        }
+      ]
+    },
+    {
+      "case": "PROF-B2",
+      "description": "Registrazione LUT visibile (t>60s, con X-scroll attivo)",
+      "pre_fill_65s": true,
+      "wall_s": 10.005,
+      "process_cpu_s": 2.906,
+      "cpu_pct_single_core": 29.05,
+      "cpu_pct_total_system": 3.63,
+      "gui_rendered_ticks": 56,
+      "gui_skipped_ticks": 72,
+      "plot_rendered": 50,
+      "plot_skipped": 6,
+      "compass_rendered": 50,
+      "compass_skipped": 6,
+      "dial_paints": 45,
+      "diag_rendered": 0,
+      "cprofile_top20": [
+        {
+          "func": "threading.py:337(wait)",
+          "ncalls": 310,
+          "tottime_ms": 49.71,
+          "cumtime_ms": 9935.15
+        },
+        {
+          "func": "queue.py:180(get)",
+          "ncalls": 268,
+          "tottime_ms": 90.22,
+          "cumtime_ms": 8849.86
+        },
+        {
+          "func": "~:0(<built-in method time.sleep>)",
+          "ncalls": 1345,
+          "tottime_ms": 6674.12,
+          "cumtime_ms": 6674.17
+        },
+        {
+          "func": "~:0(<built-in method processEvents>)",
+          "ncalls": 1345,
+          "tottime_ms": 622.24,
+          "cumtime_ms": 2397.2
+        },
+        {
+          "func": "GraphicsView.py:136(paintEvent)",
+          "ncalls": 100,
+          "tottime_ms": 3.37,
+          "cumtime_ms": 1302.04
+        },
+        {
+          "func": "threading.py:651(wait)",
+          "ncalls": 49,
+          "tottime_ms": 0.83,
+          "cumtime_ms": 1213.46
+        },
+        {
+          "func": "~:0(<function GraphicsView.paintEvent at 0x0000025C55FB50C0>)",
+          "ncalls": 100,
+          "tottime_ms": 59.56,
+          "cumtime_ms": 1194.73
+        },
+        {
+          "func": "~:0(<method 'drawPath' of 'PySide6.QtGui.QPainter' objects>)",
+          "ncalls": 200,
+          "tottime_ms": 839.51,
+          "cumtime_ms": 839.51
+        },
+        {
+          "func": "debug.py:115(w)",
+          "ncalls": 100,
+          "tottime_ms": 0.75,
+          "cumtime_ms": 829.43
+        },
+        {
+          "func": "PlotCurveItem.py:942(paint)",
+          "ncalls": 100,
+          "tottime_ms": 5.23,
+          "cumtime_ms": 828.67
+        },
+        {
+          "func": "AxisItem.py:983(paint)",
+          "ncalls": 200,
+          "tottime_ms": 8.87,
+          "cumtime_ms": 489.7
+        },
+        {
+          "func": "main_window.py:1186(_refresh_ui)",
+          "ncalls": 128,
+          "tottime_ms": 14.84,
+          "cumtime_ms": 283.79
+        },
+        {
+          "func": "AxisItem.py:1406(generateDrawSpecs)",
+          "ncalls": 50,
+          "tottime_ms": 51.09,
+          "cumtime_ms": 227.68
+        },
+        {
+          "func": "~:0(<method 'play' of 'PySide6.QtGui.QPicture' objects>)",
+          "ncalls": 200,
+          "tottime_ms": 220.87,
+          "cumtime_ms": 220.87
+        },
+        {
+          "func": "wind_speed_plot.py:415(update_from_buffer)",
+          "ncalls": 56,
+          "tottime_ms": 6.9,
+          "cumtime_ms": 191.31
+        },
+        {
+          "func": "~:0(<method 'emit' of 'PySide6.QtCore.SignalInstance' objects>)",
+          "ncalls": 900,
+          "tottime_ms": 20.57,
+          "cumtime_ms": 144.78
+        },
+        {
+          "func": "session_storage.py:579(_insert_raw)",
+          "ncalls": 50,
+          "tottime_ms": 0.68,
+          "cumtime_ms": 141.41
+        },
+        {
+          "func": "~:0(<method 'execute' of 'sqlite3.Connection' objects>)",
+          "ncalls": 60,
+          "tottime_ms": 3.26,
+          "cumtime_ms": 140.47
+        },
+        {
+          "func": "PlotItem.py:318(method)",
+          "ncalls": 100,
+          "tottime_ms": 0.6,
+          "cumtime_ms": 129.58
+        },
+        {
+          "func": "ViewBox.py:540(setRange)",
+          "ncalls": 150,
+          "tottime_ms": 6.45,
+          "cumtime_ms": 128.24
+        }
+      ]
+    },
+    {
+      "case": "PROF-C",
+      "description": "Registrazione Statistiche visibili (t>60s)",
+      "pre_fill_65s": true,
+      "wall_s": 10.002,
+      "process_cpu_s": 2.406,
+      "cpu_pct_single_core": 24.06,
+      "cpu_pct_total_system": 3.01,
+      "gui_rendered_ticks": 61,
+      "gui_skipped_ticks": 66,
+      "plot_rendered": 50,
+      "plot_skipped": 11,
+      "compass_rendered": 50,
+      "compass_skipped": 11,
+      "dial_paints": 45,
+      "diag_rendered": 0
+    },
+    {
+      "case": "PROF-D",
+      "description": "Registrazione Diagnostica visibile (t>60s)",
+      "pre_fill_65s": true,
+      "wall_s": 10.002,
+      "process_cpu_s": 2.188,
+      "cpu_pct_single_core": 21.87,
+      "cpu_pct_total_system": 2.73,
+      "gui_rendered_ticks": 67,
+      "gui_skipped_ticks": 59,
+      "plot_rendered": 50,
+      "plot_skipped": 17,
+      "compass_rendered": 50,
+      "compass_skipped": 17,
+      "dial_paints": 45,
+      "diag_rendered": 50
+    },
+    {
+      "case": "PROF-E",
+      "description": "Registrazione solo grafico velocit\u00e0 (t>60s)",
+      "pre_fill_65s": true,
+      "wall_s": 10.004,
+      "process_cpu_s": 2.375,
+      "cpu_pct_single_core": 23.74,
+      "cpu_pct_total_system": 2.97,
+      "gui_rendered_ticks": 62,
+      "gui_skipped_ticks": 65,
+      "plot_rendered": 50,
+      "plot_skipped": 12,
+      "compass_rendered": 50,
+      "compass_skipped": 12,
+      "dial_paints": 45,
+      "diag_rendered": 50
+    },
+    {
+      "case": "PROF-F",
+      "description": "Registrazione con grafico direzione attivo (t>60s)",
+      "pre_fill_65s": true,
+      "wall_s": 10.002,
+      "process_cpu_s": 2.281,
+      "cpu_pct_single_core": 22.81,
+      "cpu_pct_total_system": 2.85,
+      "gui_rendered_ticks": 61,
+      "gui_skipped_ticks": 67,
+      "plot_rendered": 50,
+      "plot_skipped": 11,
+      "compass_rendered": 50,
+      "compass_skipped": 11,
+      "dial_paints": 45,
+      "diag_rendered": 50
+    },
+    {
+      "case": "PROF-G",
+      "description": "Registrazione minimizzata (t>60s)",
+      "pre_fill_65s": true,
+      "wall_s": 10.003,
+      "process_cpu_s": 0.406,
+      "cpu_pct_single_core": 4.06,
+      "cpu_pct_total_system": 0.51,
+      "gui_rendered_ticks": 0,
+      "gui_skipped_ticks": 127,
+      "plot_rendered": 0,
+      "plot_skipped": 0,
+      "compass_rendered": 0,
+      "compass_skipped": 0,
+      "dial_paints": 0,
+      "diag_rendered": 0
+    },
+    {
+      "case": "PROF-H",
+      "description": "Registrazione pannelli multipli THREE_PANE (t>60s)",
+      "pre_fill_65s": true,
+      "wall_s": 10.001,
+      "process_cpu_s": 3.812,
+      "cpu_pct_single_core": 38.12,
+      "cpu_pct_total_system": 4.77,
+      "gui_rendered_ticks": 54,
+      "gui_skipped_ticks": 73,
+      "plot_rendered": 50,
+      "plot_skipped": 4,
+      "compass_rendered": 50,
+      "compass_skipped": 4,
+      "dial_paints": 45,
+      "diag_rendered": 50
+    },
+    {
+      "case": "PROF-I",
+      "description": "Registrazione auto-scroll LUT attivo (t>60s)",
+      "pre_fill_65s": true,
+      "wall_s": 10.005,
+      "process_cpu_s": 2.391,
+      "cpu_pct_single_core": 23.89,
+      "cpu_pct_total_system": 2.99,
+      "gui_rendered_ticks": 69,
+      "gui_skipped_ticks": 58,
+      "plot_rendered": 50,
+      "plot_skipped": 19,
+      "compass_rendered": 50,
+      "compass_skipped": 19,
+      "dial_paints": 45,
+      "diag_rendered": 50
+    },
+    {
+      "case": "PROF-J",
+      "description": "Registrazione consultazione manuale LUT (t>60s)",
+      "pre_fill_65s": true,
+      "wall_s": 10.0,
+      "process_cpu_s": 2.234,
+      "cpu_pct_single_core": 22.34,
+      "cpu_pct_total_system": 2.79,
+      "gui_rendered_ticks": 57,
+      "gui_skipped_ticks": 71,
+      "plot_rendered": 50,
+      "plot_skipped": 7,
+      "compass_rendered": 50,
+      "compass_skipped": 7,
+      "dial_paints": 45,
+      "diag_rendered": 50
+    }
+  ]
+}

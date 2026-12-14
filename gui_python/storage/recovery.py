@@ -8,6 +8,7 @@ import json
 import logging
 from pathlib import Path
 import sqlite3
+import time
 
 from gui_python.core.clock import format_utc_iso
 from gui_python.core.models import SessionState
@@ -49,10 +50,22 @@ def recover_interrupted_sessions(recordings_dir: Path) -> list[RecoveredSessionI
         if not db_path.exists():
             continue
 
-        try:
-            meta = SessionStorage.load_metadata(db_path)
-        except Exception as exc:
-            logger.warning("Unable to inspect SQLite database %s: %s", db_path, exc)
+        meta = None
+        last_exc: Exception | None = None
+        for attempt in range(4):
+            try:
+                meta = SessionStorage.load_metadata(db_path)
+                last_exc = None
+                break
+            except sqlite3.OperationalError as exc:
+                last_exc = exc
+                if attempt < 3:
+                    time.sleep(0.06 * (attempt + 1))
+            except Exception as exc:
+                last_exc = exc
+                break
+        if last_exc is not None:
+            logger.warning("Unable to inspect SQLite database %s: %s", db_path, last_exc)
             continue
 
         if meta is None:
