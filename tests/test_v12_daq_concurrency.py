@@ -13,7 +13,6 @@ from gui_python.core.models import (
     ConnectionState,
     DataSourceType,
     QualityCode,
-    SamplingMode,
     WindSample,
 )
 from tests.helpers.mock_rs485 import make_mock_direct_rs485_source
@@ -31,8 +30,6 @@ def _make_sample(
     return WindSample(
         sequence_id=seq,
         connection_id=conn_id,
-        arduino_ms=None,
-        arduino_unwrapped_ms=None,
         received_monotonic_ns=mono_ns if mono_ns is not None else time.monotonic_ns(),
         received_timestamp_utc="2026-12-02T12:00:00.000Z",
         wind_speed_mps=speed if valid else None,
@@ -160,8 +157,8 @@ def test_p02_100_rapid_start_stop_cycles_no_thread_leak() -> None:
         ctrl.shutdown()
 
 
-def test_p02_graceful_shutdown_while_recording() -> None:
-    """EXEC-15/16: Shutting down while recording cleanly stops period and joins worker threads."""
+def test_p02_graceful_shutdown_while_streaming() -> None:
+    """EXEC-15/16: Shutting down while streaming cleanly stops source and joins worker threads."""
     cfg = AppConfig()
     ctrl = AcquisitionController(cfg)
     src = make_mock_direct_rs485_source(
@@ -171,18 +168,11 @@ def test_p02_graceful_shutdown_while_recording() -> None:
         profile="RANDOM",
     )
     ctrl.connect_source(src)
-    time.sleep(0.25)
-    pid = ctrl.start_measurement(
-        sampling_period_s=0.5,
-        sampling_mode=SamplingMode.SNAPSHOT,
-    )
-    assert pid.startswith("P_")
-    time.sleep(0.6)
+    time.sleep(0.35)
 
     t0 = time.monotonic()
     ctrl.shutdown()
     elapsed = time.monotonic() - t0
     assert elapsed < 3.5
     assert ctrl.app_state.connection_state == ConnectionState.DISCONNECTED
-    assert not ctrl.period_manager.is_recording
-    assert len(ctrl.period_manager.get_lut_rows()) >= 1
+    assert len(ctrl.live_buffer) >= 1

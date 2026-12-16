@@ -1,78 +1,54 @@
-# Report di Verifica e Test — FT702LT Wind DAQ (V1.3.1)
+# Report di Verifica e Test — FT702LT V1.4 (*Real-Time Wind Monitoring*)
 
-**Data:** 2026-12-14
-**Versione verificata:** `1.3.1` (*Single Hardware Source — University Edition*, branch `v1.3-university-edition`)
-**Ambiente:** Windows 11 (`10.0.26300`), Python `3.14.0`, Pytest `9.2.0`, 8 CPU logiche, Qt `offscreen` per i test GUI automatici.
+**Data:** 2026-12-16  
+**Versione verificata:** `1.4.0` (*Real-Time Wind Monitoring*, architettura **CU-Only**, branch `v1.4-essential-interface`)  
+**Ambiente:** Windows 11 (`10.0.26300`), Python `3.14.0`, Pytest `9.2.0`, 8 CPU logiche, Qt `offscreen` per test/benchmark automatici.
 
 ---
 
-## 1. Riepilogo Verifiche
+## 1. Riepilogo Generale delle Verifiche
 
 | Verifica | Esito | Evidenza |
 |---|---|---|
-| Audit statico & import (`gui_python/`) | **PASS** | `40/40` moduli importati, `0` simulazione, `0` `sqlite3`/`csv`, `0` cicli di importazione |
-| Suite automatica Pytest | **169 / 169 PASS** | `0` failed, `0` skipped, `0` xfailed (`188,26 s`, solo mock seriali in `tests/helpers/`) |
-| Benchmark prestazionale V1.3.1 (`30 s × 3`) | **PASS** | `benchmarks/results/v131_benchmark.json`, `0` drop, `queue_hwm = 0`, `0` file su disco |
-| Soak test software continuo `10 min` (`600 s`) | **PASS** | `benchmarks/results/v13_soak_10m.json`, `3.011/3.011` validi, `0` drop, `3/3` thread, `0` file su disco |
-| Validazione fisica Hardware (FT702LT + DSD TECH) | **NOT RUN / BLOCKED** | Hardware fisico non collegato in questo ambiente (`FA05 PENDING HARDWARE`) |
+| Audit statico & Graphify (`gui_python/`) | **PASS** | `32` file Python (`25` operativi), `9.577` LOC, `55` classi, `384` funzioni, `0` cicli di importazione, `0` riferimenti Arduino/QUERY orfani |
+| Suite automatica Pytest completa | **152 / 152 PASS** | `0` failed, `0` skipped, `0` xfailed (exit `0`) su `20` file di test (inclusi test P1–P4, 60 FPS e `CircularDirectionFilter`) |
+| Stabilizzazione Segnale Circolare & 60 FPS (`COMPASS_RENDERING_OPTIMIZATION.md`) | **PASS** | `CircularDirectionFilter` ($\tau_{\text{signal}} = 800\text{ ms}$, coerenza $R$, cap `240°/s`): `±5°/±15°/±45°` ridotti dell'`84–87%`, opposte `20↔200°` ridotte da `2.004,5°` a `0,0°` (`-100%`), disperse ridotte del `96%`, rotazioni reali `360°` preservate (`R_min = 0,76`), `~62,5 FPS`, `0` rebuild `QPixmap`, Zero-Work intatto |
+| Benchmark & Soak Test Software CU `10 min` (`600,01 s`) | **PASS** | `benchmarks/results/v14_monitoring_soak_600s.json`: CU Live `5 Hz` `0,83%` CPU tot; Soak `600 s` `0,92%` CPU tot, `3.000/3.000` campioni validi nel Ring Buffer, `0` errori, `0` drop, `3/3` thread |
+| Evidenza hardware preliminare CU (`COM4` reale) | **PRELIMINARY POSITIVE** | DSD TECH FTDI su `COM4`, `19200 8N1`: `987/987` validi, `0` errori checksum, `0` timeout, `0` persi (`$WIMWV,266,R,000.0,M,A*3C`) |
+| Prove fisiche residue (bussola vento `> 0 m/s` & power-cycle `CUD`/`CUE`) | **PENDING** | Richiede prova fisica bussola con vento reale `> 0 m/s` e verifica fisica `CUD`/`CUE` su power-cycle `24 V DC` reale |
 
 ---
 
-## 2. Dettaglio Effettivo della Suite Pytest (`169 / 169 PASS`)
+## 2. Suite Automatica Pytest (`152 / 152 PASS` su 20 File)
 
-Tutti i casi elencati corrispondono esattamente all'output di `pytest --collect-only` e alla run completa `169 passed in 188.26s`:
+Sono stati rimossi esclusivamente i test dedicati all'ambiente QUERY (`test_v14_protocol_and_command_manager.py`, `test_v14_modes_and_control_gui.py`) e al protocollo legacy Arduino (`test_firmware_protocol.cpp` + 6 unit test CSV Arduino / `ArduinoMillisUnwrapper`); sono stati consolidati i test CU-only (`test_v14_cu_setup_and_startup.py`, `test_v14_cu_window_refinement.py`) e l'igiene teardown Qt (`tests/conftest.py`).
 
-| File di Test | Test | Ambito Verificato | Esito |
-|---|---:|---|---|
-| `tests/test_checksum.py` | 5 | Checksum XOR FT702LT, wildcard, rigetto errori | PASS |
-| `tests/test_circular_statistics.py` | 4 | Attraversamento Nord (`350°/10° → 0°`), opposti indeterminati, media vettoriale | PASS |
-| `tests/test_data_validation.py` | 4 | Offset direzionale, calma, rigetto out-of-range/`NaN`/`Inf`, rollover millis | PASS |
-| `tests/test_direct_rs485_integration.py` | 9 | `CUE`/`CUD`, `$WIMWV`, framing frammentato/concatenato, porta occupata, timeout, reconnect manuale, 500 frame RAM-only, GUI | PASS |
-| `tests/test_display_settings.py` | 19 | Dialog Impostazioni, 9 preset risoluzione, clamp, conferma 15 s, modalità finestra/ESC, 100 cambi | PASS |
-| `tests/test_gui_refinement.py` | 11 | Layout 5 risoluzioni, asse `t ≥ 0`, scala Y manuale/auto/isteresi, bussola 4 aree, avvio senza sensore e zero COM, preferenze | PASS |
-| `tests/test_integration.py` | 5 | Due periodi RAM indipendenti, disconnessione preservando dati RAM (`INTERRUPTED`), salto NTP `+3600 s`, MainWindow headless, overflow coda | PASS |
-| `tests/test_performance.py` | 2 | Equivalenza 24 h accelerata (`ManualClock`, `8.640` righe LUT, FIFO `2.000`, deriva `0 s`) + stress `50 Hz` | PASS |
-| `tests/test_responsive_architecture.py` | 61 | Breakpoint, 5 profili, matrice 32 risoluzioni × DPI, preferenze, zero churn | PASS |
-| `tests/test_sampling.py` | 8 | `SamplingScheduler` (`0.2..5.0 s`), rigetto `< 0.2 s`, `(t_(n-1), t_n]`, pre-start/tardivi, `SNAPSHOT`, `INTERVAL_MEAN`, `MISSING` | PASS |
-| `tests/test_serial_protocol.py` | 4 | Parser legacy Arduino/WVP (preservato temporaneamente fino a `FA05`) | PASS |
-| `tests/test_statistics.py` | 2 | Parità batch vs `OnlineWindStatistics`, esclusione calma dalla direzione | PASS |
-| `tests/test_v121_campaign_diagnostics_integration.py` | 2 | Overhead `get_diagnostics()` `< 0.5 ms/call` + scenario GUI misto durante misurazione attiva | PASS |
-| `tests/test_v121_gui_memory_lifecycle.py` | 5 | FIFO LUT senza `modelReset`, gap plot, `10M` scritture ring buffer `O(1)`, `100` cicli start/stop, `25×` dialog leak = 0 | PASS |
-| `tests/test_v121_protocol_daq_correctness.py` | 8 | Protocollo/framing/checksum, rollover `uint32`, scheduler `0.2..3600 s`, parità LUT indipendente | PASS |
-| `tests/test_v12_buffer_storage.py` | 3 | Ring buffer `O(1)` `1M` inserimenti (`≤ 1 MB`), downsampling peak-preserving, wrap-break | PASS |
-| `tests/test_v12_daq_concurrency.py` | 6 | Sequenze monotone Direct RS485, guardia duplicati (preservando valori identici consecutivi), jitter/HWM, overflow, `100` cicli, shutdown | PASS |
-| `tests/test_v12_reliability_health_campaigns.py` | 2 | Throttling log storm + stress `100 Hz` con riconciliazione RAM | PASS |
-| `tests/test_v12_rendering_zerowork.py` | 6 | Zero-Work plot, cache QPixmap bussola, sync incrementale LUT, sospensione minimizzato/tab nascoste | PASS |
-| `tests/test_v13_university_ram_only.py` | 3 | `V13-MEM-01` zero file su disco, `V13-MEM-02` FIFO `2.000` + stats cumulative su `2.600` righe, `V13.1` assenza simulazione runtime e avvio senza sensore | PASS |
-| **TOTALE** | **169** | **20 file di test** (`+ tests/helpers/mock_rs485.py`) | **100% PASS** |
+| Gruppo / File di Test | Ambito Verificato | Esito |
+|---|---|---|
+| Avvio Diretto & Setup CU-Only (`tests/test_v14_cu_setup_and_startup.py` — **5 test**) | Assenza moduli QUERY / Mode Selector, controlli concordati e layout compatto, rilevamento/inserimento manuale COM, verifica passiva CU (`0` TX), configurazione automatica `SV?→CUE` e finestra `CUD < 4 s`, timeout e blocco ingresso senza verifica, annullamento mid-verifica con chiusura sicura COM, rilascio COM pre-handoff | **5/5 PASS** |
+| Rifinitura Finestra CU (`tests/test_v14_cu_window_refinement.py` — **5 test**) | Rimozione KPI *Stato sensore / Qualità* e *Integrità Checksum* (backend intatto), diagnostica nascosta di default + toggle `Mostra/Nascondi diagnostica` + recupero spazio, grafico unificato doppio asse Y (velocità ciano + direzione arancione `0–360°` + break `NaN`), riferimento unico `Nord geografico verificato` + coerenza offset + smorzamento circolare, zero sovrapposizioni | **5/5 PASS** |
+| Bussola V1.4, P1–P4, 60 FPS & `CircularDirectionFilter` (`tests/test_v14_compass_validation.py` — **5 test**) | Frame reale `$WIMWV,266,R,000.0,M,A*3C`, P1–P4, `16 ms` `Qt.PreciseTimer`, filtro circolare $O(1)$ (`τ_signal = 800 ms`), coerenza $R$, direzioni opposte (`0°` spin), rotazione reale `360°`, calma prolungata, bypass OFF | **5/5 PASS** |
+| Protocollo, Validazione & Direct RS485 (`test_checksum.py`, `test_data_validation.py`, `test_serial_protocol.py`, `test_direct_rs485_integration.py`) | XOR checksum, `$WIMWV`/`$WI,WVP=`, `CUE`/`CUD`, framing `512 B`, validazione fisica, calma `0.0 m/s`, offset, ricezione continua | **PASS** |
+| GUI, Responsive, Display Settings & Zero-Work (`test_gui_refinement.py`, `test_responsive_architecture.py`, `test_display_settings.py`, `test_v12_rendering_zerowork.py`, `test_v121_gui_memory_lifecycle.py`) | 5 profili responsive (`1280×720 .. 3840×2160`), zero clipping e zero sovrapposizioni, Display Settings, Zero-Work, memoria limitata | **PASS** |
+| Concorrenza, Buffer, Integrazione & Prestazioni (`test_integration.py`, `test_performance.py`, `test_v12_buffer_storage.py`, `test_v12_daq_concurrency.py`, `test_v12_reliability_health_campaigns.py`, `test_v121_campaign_diagnostics_integration.py`, `test_v121_protocol_daq_correctness.py`, `test_v13_university_ram_only.py`) | Ring Buffer NumPy `O(1)`, bounded queue, guardia duplicati, RAM-only, assenza simulazione runtime, gestione errori/porte occupate/disconnessione | **PASS** |
+| **TOTALE** | **20 file di test** (`0` failed, `0` skipped, exit `0`) | **152 / 152 PASS** |
 
 ---
 
-## 3. Benchmark V1.3.1 e Riconciliazione Campioni / LUT
+## 3. Benchmark CU e Soak Test Software `600 s` (`benchmarks/results/v14_monitoring_soak_600s.json`)
 
-### 3.1 Benchmark V1.3.1 (`benchmarks/results/v131_benchmark.json`, `30 s` per scenario)
-
-| Scenario | CPU 1-Core | CPU Totale | Thread | Handle | Working Set | Private Δ | Valid / RAW / LUT | Drops | Queue HWM |
-|---|---:|---:|---:|---:|---:|---:|---|---:|---:|
-| Idle disconnesso | 0,42% | 0,05% | 2 | 266 | 118,41 MB | 0,00 MB | `0 / 0 / 0` | 0 | 0 |
-| Live Direct RS485 mock `5 Hz` | 6,82% | 0,85% | 3 | 269 | 118,72 MB | -0,11 MB | `158` cumulativi (`~8` warm-up + `150` misura) | 0 | 0 |
-| Misurazione attiva RAM `5 Hz`, `Ts=1 s` | 11,41% | 1,43% | 3 | 269 | 119,10 MB | 0,00 MB | **`150` RAW / `30` LUT** (media `8,800 m/s`) | 0 | 0 |
-
-- **File scritti su disco:** `stray_disk_files = []` (`0` file).
-- **Riconciliazione esatta:** `30 s × 5 Hz = 150` campioni grezzi RAW; `30 s / 1 s = 30` righe LUT (`5` campioni per intervallo).
-
-### 3.2 Soak Test Software Continuo `10 min` (`benchmarks/results/v13_soak_10m.json`)
-
-- `600,01 s` reali @ `5,0 Hz` Direct RS485 mock + `Ts = 1 s`, CPU `9,44%` single-core (`1,18%` totale), `3/3` thread, `259` handle stabili, memoria privata `+1,45 MB` (piatta negli ultimi `5,5 min`), `3.011/3.011` risposte valide (`0` drop), `602` righe LUT, media RAW `8,798 m/s` vs LUT `8,799 m/s`, `0` file su disco.
-
----
-
-## 4. Verifiche Hardware (`FA05`) e Limitazioni Dichiarate
-
-| Prova Fisica | Stato |
+| Scenario / Metrica | Valore Misurato |
 |---|---|
-| FT702LT (`24 V DC`) → DSD TECH USB-RS485 → PC Windows (ascolto passivo + `CUE`) | **NOT RUN / BLOCKED** |
-| Verifica polarità `A`/`B`, baud rate reale (`19200`/`9600`) e stabilità con flusso d'aria reale | **NOT RUN / BLOCKED** |
-| Rimozione definitiva moduli legacy Arduino (`firmware/ft702lt_uno/`, `serial_worker.py`, `serial_protocol.py`) | **PENDING (`FA05`)** |
+| **Idle CU (`15,00 s`)** | `0,52%` 1-core (`0,07%` tot), `2` thread, `268` handle, `112,32 MB` WS |
+| **CU Live Monitoring `5 Hz` (`15,01 s`)** | **`6,66%` 1-core (`0,83%` tot)**, `3` thread, `5,00 Hz`, `0` drop, `131,42 MB` WS |
+| **Soak Test Continuo `10 min` (`600,01 s` @ `5,00 Hz`)** | **`7,38%` 1-core (`0,92%` tot)**, `3 → 3` thread, `271 → 262` handle, WS picco `131,99 MB` (fine `61,07 MB`), Private `320,48 → 322,35 MB` (`+1,87 MB`), **`3.000/3.000` campioni validi** nel Ring Buffer, **`0` errori**, **`0` drop**, `sample_queue_hwm = 1` |
 
-**Limitazioni esplicite:** la validazione software con mock seriali su backend Qt `offscreen` **non sostituisce** la prova fisica in laboratorio sul trasduttore reale né certificazioni di funzionamento multi-giorno.
+---
+
+## 4. Distinzione Software vs Hardware
+
+- **Validazione software:** completa (`152/152 PASS` + benchmark P1–P4 / 60 FPS / filtro circolare + soak `600 s` mediante mock seriali confinati in `tests/` e `benchmarks/`).
+- **Evidenza reale preliminare (`COM4`):** `987/987` campioni validi su DSD TECH FTDI a `19200 8N1` (`$WIMWV,266,R,000.0,M,A*3C`).
+- **Prove fisiche ancora `PENDING`:**
+  1. Accettazione fisica bussola (Gate 1) con vento reale `> 0 m/s` e smorzamento circolare opzionale.
+  2. Prova fisica completa `CUD`/`CUE` su power-cycle `24 V DC` e verifica disconnessione/riconnessione manuale del convertitore USB-RS485.

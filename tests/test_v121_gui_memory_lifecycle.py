@@ -23,13 +23,10 @@ from gui_python.core.config import AppConfig
 from gui_python.core.models import (
     ConnectionState,
     DataSourceType,
-    LookupRow,
     QualityCode,
-    SamplingMode,
     WindSample,
 )
 from gui_python.gui.main_window import MainWindow
-from gui_python.gui.widgets.lookup_table import LookupTableWidget
 from gui_python.gui.widgets.wind_speed_plot import WindSpeedPlotWidget
 from tests.helpers.mock_rs485 import make_mock_direct_rs485_source
 
@@ -43,8 +40,6 @@ def _sample(seq: int, t_s: float, speed: float | None, direction: int | None, va
     return WindSample(
         sequence_id=seq,
         connection_id="C05",
-        arduino_ms=int(t_s * 1000),
-        arduino_unwrapped_ms=int(t_s * 1000),
         received_monotonic_ns=1_000_000_000 + int(t_s * 1_000_000_000),
         received_timestamp_utc="2026-12-04T12:00:00.000Z",
         wind_speed_mps=speed if valid else None,
@@ -54,35 +49,6 @@ def _sample(seq: int, t_s: float, speed: float | None, direction: int | None, va
         checksum_ok=True if valid else False,
         is_valid=valid,
         quality_code=QualityCode.VALID if valid else QualityCode.SENSOR_ERROR,
-        source=DataSourceType.DIRECT_RS485,
-    )
-
-
-def _lut(idx: int, session_id: str = "S_C04") -> LookupRow:
-    return LookupRow(
-        session_id=session_id,
-        sample_index=idx,
-        t_s=float(idx),
-        timestamp_utc=f"2026-12-04T12:{(idx // 60) % 60:02d}:{idx % 60:02d}.000Z",
-        window_start_s=float(idx - 1),
-        window_end_s=float(idx),
-        arduino_ms=idx * 1000,
-        received_timestamp_utc="2026-12-04T12:00:00.000Z",
-        sample_age_ms=10.0,
-        wind_speed_mps=5.0 + (idx % 7) * 0.5,
-        wind_dir_raw_deg=float((idx * 15) % 360),
-        wind_dir_corrected_deg=float((idx * 15) % 360),
-        sensor_status="00",
-        checksum_ok=True,
-        is_valid=True,
-        quality_code=QualityCode.VALID,
-        n_received=5,
-        n_valid=5,
-        n_invalid=0,
-        speed_min_mps=4.5,
-        speed_max_mps=8.5,
-        speed_std_mps=0.4,
-        direction_resultant=0.98,
         source=DataSourceType.DIRECT_RS485,
     )
 
@@ -123,38 +89,8 @@ def _win32_handles_and_mem() -> tuple[int, float, float]:
 
 
 # =====================================================================
-# C04 — GUIOPT-01 .. GUIOPT-21
+# C04 — GUIOPT-09 .. GUIOPT-12
 # =====================================================================
-
-
-def test_c04_lut_ram_fifo_eviction_and_zero_redundant_reset(
-    qapp: QApplication,
-) -> None:
-    """GUIOPT-01..06: Incremental RAM FIFO sync, no-op without new rows, clear eviction counter at >2,000 rows."""
-    w = LookupTableWidget()
-    try:
-        fifo_rows = [_lut(i, session_id="P_FIFO") for i in range(501, 2501)]
-        w.update_rows(fifo_rows, total_rows=2500, capacity=2000)
-        assert w.model.rowCount() == 2000
-        assert "2500" in w.info_label.text()
-        assert "2000" in w.info_label.text()
-        assert "500" in w.info_label.text()
-
-        # Identical update is a no-op (zero modelReset)
-        resets = []
-        w.model.modelReset.connect(lambda: resets.append(1))
-        w.update_rows(fifo_rows, total_rows=2500, capacity=2000)
-        assert len(resets) == 0
-
-        # Slide FIFO by 1 row (evict oldest 501, append 2501) -> stays 2000 rows, zero full modelReset
-        fifo_next = fifo_rows[1:] + [_lut(2501, session_id="P_FIFO")]
-        w.update_rows(fifo_next, total_rows=2501, capacity=2000)
-        assert w.model.rowCount() == 2000
-        assert w.model._rows[0].sample_index == 502
-        assert w.model._rows[-1].sample_index == 2501
-        assert len(resets) == 0
-    finally:
-        w.close()
 
 
 def test_c04_plot_missing_gaps_peak_preservation_and_quantized_live_scroll(qapp: QApplication) -> None:
@@ -273,37 +209,33 @@ def test_c05_ring_buffer_empty_full_wrap_concurrent_and_10m_bounded() -> None:
     assert growth_mb <= 1.0, f"10M ring-buffer growth exceeded 1 MB: {growth_mb:.3f} MB"
 
 
-def test_c05_100_recording_start_stop_cycles_and_native_resource_stability() -> None:
-    """MEM-07..15: 100 measurement start/stop cycles preserve thread/handle/RAM stability."""
+def test_c05_50_connect_disconnect_cycles_and_native_resource_stability() -> None:
+    """MEM-07..15: 50 connect/disconnect cycles preserve thread/handle/RAM stability."""
     cfg = AppConfig()
     ctrl = AcquisitionController(cfg)
     try:
-        src = make_mock_direct_rs485_source(
-            ctrl.event_queue,
-            port="COM_CYC",
-            rate_hz=20.0,
-            profile="CONSTANT",
-        )
-        ctrl.connect_source(src)
-        dl = time.monotonic() + 2.0
-        while time.monotonic() < dl and ctrl.app_state.connection_state != ConnectionState.LIVE:
-            time.sleep(0.02)
-
-        # Warm-up 5 cycles before capturing resource baseline
-        for _ in range(5):
-            ctrl.start_measurement(sampling_period_s=0.5, sampling_mode=SamplingMode.SNAPSHOT)
-            ctrl.stop_measurement()
+        for i in range(3):
+            ctrl.connect_source(
+                make_mock_direct_rs485_source(
+                    ctrl.event_queue, port=f"COM_W{i}", rate_hz=20.0, profile="CONSTANT"
+                )
+            )
+            ctrl.stop_connection()
 
         t_base = threading.active_count()
-        h_base, ws_base, priv_base = _win32_handles_and_mem()
+        h_base, _ws_base, priv_base = _win32_handles_and_mem()
 
-        for _ in range(100):
-            ctrl.start_measurement(sampling_period_s=0.5, sampling_mode=SamplingMode.SNAPSHOT)
-            ctrl.stop_measurement()
+        for i in range(50):
+            ctrl.connect_source(
+                make_mock_direct_rs485_source(
+                    ctrl.event_queue, port=f"COM_C{i}", rate_hz=20.0, profile="CONSTANT"
+                )
+            )
+            ctrl.stop_connection()
 
         time.sleep(0.1)
         t_end = threading.active_count()
-        h_end, ws_end, priv_end = _win32_handles_and_mem()
+        h_end, _ws_end, priv_end = _win32_handles_and_mem()
 
         assert t_end <= t_base + 2
         if h_base > 0:

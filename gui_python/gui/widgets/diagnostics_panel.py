@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
@@ -24,8 +24,6 @@ from gui_python.gui.theme import COLORS
 
 class DiagnosticsPanel(QWidget):
     """Streamlined diagnostics showing strictly essential transducer communication metrics."""
-
-    send_command_requested = Signal(str)  # Temporary for legacy Arduino fallback pending FA05
 
     def __init__(self, max_log_lines: int = 150, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -76,30 +74,9 @@ class DiagnosticsPanel(QWidget):
         self.lbl_last_err = self._add_field(grid, 4, 0, "Ultimo errore:", span=7)
         top_lay.addWidget(top_box)
 
-        # Action row: temporary Arduino read-only probes (hidden unless legacy Arduino active) + Clear log
+        # Action row: clear bounded RAM log
         cmd_row = QHBoxLayout()
         cmd_row.setSpacing(8)
-
-        self.arduino_cmd_container = QWidget()
-        ac_lay = QHBoxLayout(self.arduino_cmd_container)
-        ac_lay.setContentsMargins(0, 0, 0, 0)
-        ac_lay.setSpacing(6)
-        ac_lay.addWidget(QLabel("Diagnostica Arduino (legacy):"))
-        self.ping_btn = QPushButton("#PING")
-        self.ping_btn.setObjectName("SecondaryBtn")
-        self.ping_btn.clicked.connect(lambda: self.send_command_requested.emit("#PING"))
-        ac_lay.addWidget(self.ping_btn)
-        self.info_btn = QPushButton("#INFO")
-        self.info_btn.setObjectName("SecondaryBtn")
-        self.info_btn.clicked.connect(lambda: self.send_command_requested.emit("#INFO"))
-        ac_lay.addWidget(self.info_btn)
-        self.probe_baud_btn = QPushButton("#PROBE_BAUD")
-        self.probe_baud_btn.setObjectName("SecondaryBtn")
-        self.probe_baud_btn.clicked.connect(lambda: self.send_command_requested.emit("#PROBE_BAUD"))
-        ac_lay.addWidget(self.probe_baud_btn)
-        self.arduino_cmd_container.setVisible(False)
-        cmd_row.addWidget(self.arduino_cmd_container)
-
         cmd_row.addStretch(1)
 
         self.clear_log_btn = QPushButton("Pulisci eventi")
@@ -147,18 +124,12 @@ class DiagnosticsPanel(QWidget):
             m = max(4, tokens.panel_padding - 4)
             lay.setContentsMargins(m, m, m, m)
             lay.setSpacing(max(4, tokens.widget_spacing - 2))
-        for btn in (self.ping_btn, self.info_btn, self.probe_baud_btn, self.clear_log_btn):
-            btn.setMinimumHeight(tokens.button_min_height)
+        self.clear_log_btn.setMinimumHeight(tokens.button_min_height)
 
     def append_log(self, text: str) -> None:
         self.log_view.appendPlainText(text)
 
-    def update_diagnostics(
-        self,
-        diag: DiagnosticsSnapshot,
-        *,
-        allow_arduino_commands: bool = False,
-    ) -> bool:
+    def update_diagnostics(self, diag: DiagnosticsSnapshot) -> bool:
         is_connected = diag.connection_state not in (
             ConnectionState.DISCONNECTED,
             ConnectionState.ERROR,
@@ -177,7 +148,6 @@ class DiagnosticsPanel(QWidget):
             round(diag.nominal_rate_hz, 2) if is_connected else None,
             diag.last_raw_message,
             diag.last_error_message,
-            bool(allow_arduino_commands),
         )
         if diag_key == self._last_diag_key:
             self.skipped_updates += 1
@@ -209,7 +179,4 @@ class DiagnosticsPanel(QWidget):
 
         self.lbl_last_msg.setText(diag.last_raw_message or "—")
         self.lbl_last_err.setText(diag.last_error_message or "Nessuno")
-
-        if self.arduino_cmd_container.isVisible() != allow_arduino_commands:
-            self.arduino_cmd_container.setVisible(allow_arduino_commands)
         return True

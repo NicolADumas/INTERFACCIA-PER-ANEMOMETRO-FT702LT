@@ -1,30 +1,33 @@
-# Algoritmi Scientifici e Protocollo FT702LT (V1.3.1)
+# Algoritmi Scientifici, Protocollo e Cinematica Bussola — FT702LT (V1.4)
 
-Riferimento matematico-implementativo verificato direttamente sul codice sorgente della versione `1.3.1`.
+Riferimento matematico-implementativo verificato direttamente sul codice sorgente della versione `1.4.0` (*Real-Time Wind Monitoring*, architettura CU-only).  
+Per lo studio fisico del trasduttore e il protocollo RS485 si vedano [FT702LT_SENSOR_STUDY.md](FT702LT_SENSOR_STUDY.md), [FT702LT_PROTOCOL_REPORT.md](FT702LT_PROTOCOL_REPORT.md) e [FT702LT_PROTOCOL_COMPLIANCE.md](FT702LT_PROTOCOL_COMPLIANCE.md).  
+*(Le formule del sottosistema statistico/Lookup Table rimosso in V1.4 sono archiviate in [archive/STATISTICAL_DAQ_ARCHIVED.md](archive/STATISTICAL_DAQ_ARCHIVED.md).)*
 
 ---
 
-## 1. Protocollo FT702LT (Direct USB-RS485)
+## 1. Protocollo FT702LT (Direct USB-RS485 — CU-Only)
 
-Modulo: `gui_python/communication/ft702lt_direct_protocol.py`.
+Moduli: `gui_python/communication/ft702lt_direct_protocol.py` e `gui_python/communication/cu_setup_verifier.py`.
 
-### 1.1 Frase NMEA 0183 `$WIMWV` (Formato Primario)
+### 1.1 Frase NMEA 0183 `$WIMWV` (Formato Primario — Osservato su `COM4`)
 
 ```text
 $WIMWV,045,R,020.0,M,A*3D\r\n
+$WIMWV,266,R,000.0,M,A*3C\r\n   (esempio reale osservato su COM4 in condizione di calma)
 ```
 
 | Campo | Esempio | Significato | Regola di validazione nel codice |
 |---|---|---|---|
 | Talker + Formatter | `WIMWV` | Weather Instrument — Wind Speed and Angle | Talker atteso configurabile (default `WI`) |
-| Direzione | `045` | Angolo del vento in gradi | Valore intero in `[0, 359]` (rigetta `< 0` o `>= 360`) |
+| Direzione | `045` / `266` | Angolo del vento in gradi | Valore intero in `[0, 359]` (rigetta `< 0` o `>= 360`) |
 | Riferimento | `R` | Relativo (`R`) o Reale (`T`) | Obbligatorio |
-| Velocità | `020.0` | Velocità del vento | Numero finito in `[0.0, 50.0]` m/s |
+| Velocità | `020.0` / `000.0` | Velocità del vento | Numero finito in `[0.0, 50.0]` m/s |
 | Unità | `M` | Metri al secondo | **Esclusivamente `M`** (`N` o `K` rigettati come `FORMAT_ERROR`) |
 | Stato sensore | `A` | `A` = valido, `V` = invalido | `V` marcato `QualityCode.SENSOR_ERROR`; campi mancanti restano `None` |
-| Checksum | `*3D` | XOR esadecimale (2 cifre) | Obbligatorio e verificato byte-per-byte |
+| Checksum | `*3D` / `*3C` | XOR esadecimale (2 cifre) | Obbligatorio e verificato byte-per-byte |
 
-È inoltre supportato in lettura il formato Polar `$WVWVP,<speed>,<dir>,<status>*<CS>\r\n` (stato valido `"0"`).
+È inoltre supportato in lettura il formato Polar FT702LT **`$WI,WVP=020.0,045,0*73\r\n`** (`$<talker>,WVP=<speed>,<dir>,<status>*<CS>\r\n`, stato valido `"0"`), conforme al manuale **A4206-4-EN** (vedi [FT702LT_PROTOCOL_COMPLIANCE.md](FT702LT_PROTOCOL_COMPLIANCE.md)).
 
 ### 1.2 Checksum XOR
 
@@ -45,7 +48,7 @@ e trasmesso come `$01,CUE{N:05d}*{CS}\r\n` (es. `0.2 s` → `CUE00001` = `5,0 Hz
 
 ### 1.4 Framing Seriale Limitato
 
-`FT702LTStreamFramingBuffer` (`max_frame_bytes = 256`, `max_buffer_bytes = 4096`) gestisce letture parziali, frame concatenati e rumore di linea. I byte non ASCII (`>= 0x80`) generano un errore esplicito `NON_ASCII` (nessun `errors="ignore"`) con risincronizzazione al successivo `$`.
+`FT702LTStreamFramingBuffer` (`MAX_DIRECT_FRAME_BYTES = 128`, `MAX_DIRECT_RX_BUFFER_BYTES = 512`) gestisce letture parziali, frame concatenati e rumore di linea sia nel setup iniziale CU sia durante il monitoraggio continuo. I byte non ASCII (`>= 0x80`) generano un errore esplicito `NON_ASCII` (nessun `errors="ignore"`) con risincronizzazione al successivo `$`.
 
 ---
 
@@ -63,74 +66,51 @@ con guardia floating-point che normalizza valori prossimi a $360.0^\circ$ a $0.0
 
 $$v \le v_{\text{calm}}$$
 
-dove il parametro `calm_speed_threshold_mps` in `config/default_config.json` e `build_validated_sample()` ha valore predefinito **`0.0 m/s`** (configurabile):
-- `CALM` è **incluso** nelle statistiche di velocità (`is_valid = True`).
-- `CALM` è **escluso** dalle statistiche angolari (direzione fisicamente non significativa a vento nullo).
+dove il parametro `calm_speed_threshold_mps` in `config/default_config.json` e `build_validated_sample()` è mantenuto rigorosamente pari a **`0.0 m/s`** (non innalzato arbitrariamente):
+- Quando $v = 0.0\text{ m/s}$, la direzione del vento è fisicamente indeterminata: la bussola visualizza lo stato **`CALMA`** e nasconde la lancetta per non mostrare un angolo spurio come misura attendibile.
+- Il frame grezzo originale (es. `$WIMWV,266,R,000.0,M,A*3C`) e tutti i campi ricevuti restano integralmente preservati nel campione e nella diagnostica.
 
 ---
 
-## 3. Gestione Temporale e `SamplingScheduler` Senza Deriva
+## 3. Bussola Direzionale e Smorzamento Circolare Opzionale
 
-Moduli: `gui_python/core/clock.py`, `gui_python/acquisition/sampling_scheduler.py`.
+Modulo: `gui_python/gui/widgets/wind_compass.py` (validazione completa in [audit/WIND_COMPASS_VALIDATION.md](audit/WIND_COMPASS_VALIDATION.md)).
 
-- Ogni campione conserva sia il timestamp monotono `received_monotonic_ns` (`time.monotonic_ns()`, immune a salti NTP/DST) sia il timestamp leggibile `received_timestamp_utc` (UTC ISO-8601).
-- Gli intervalli di campionamento sono **semiaperte a sinistra e chiusi a destra**:
+- **Convenzione meteorologica:** $0^\circ = \text{N}$, $90^\circ = \text{E}$, $180^\circ = \text{S}$, $270^\circ = \text{O}$ (senso orario); la punta esterna sul bordo del quadrante indica la direzione di **provenienza** del vento, il fusto si estende attraverso il centro.
+- **Percorso angolare minimo (`shortest_angular_delta`):** per evitare rotazioni spurie attraverso l'intero quadrante nella transizione $359^\circ \leftrightarrow 0^\circ$ (es. $350^\circ \to 10^\circ \Rightarrow +20^\circ$; $10^\circ \to 350^\circ \Rightarrow -20^\circ$):
 
-$$I_n = \bigl(t_{n-1},\; t_n\bigr], \qquad t_n = t_0 + \operatorname{round}\!\bigl(n \cdot T_s \cdot 10^9\bigr) \quad (n = 1, 2, \dots)$$
+$$\Delta\theta = \bigl((\theta_{\text{target}} - \theta_{\text{current}} + 180^{\circ}) \bmod 360^{\circ}\bigr) - 180^{\circ} \in [-180^{\circ}, +180^{\circ})$$
 
-  - Campioni con `received_monotonic_ns <= t0` sono pre-start e non vengono duplicati nell'intervallo 1.
-  - Un campione esattamente sul bordo $t_n$ appartiene all'intervallo $I_n$.
-  - Campioni tardivi riferiti a un intervallo già chiuso vengono conteggiati (`late_samples_count`) senza alterare gli intervalli successivi.
-  - L'ancoraggio moltiplicativo a $t_0$ garantisce **deriva cumulativa nulla** anche su 8.640 intervalli (equivalenza 24 h verificata).
+- **Stabilizzazione del segnale circolare (`CircularDirectionFilter`) e smorzamento grafico 60 FPS (`Smorzamento grafico lancetta`, vedi [audit/COMPASS_RENDERING_OPTIMIZATION.md](audit/COMPASS_RENDERING_OPTIMIZATION.md)):**
+  - Pipeline esclusivamente visiva della bussola (non modifica mai dati grezzi, valori numerici istantanei, grafico temporale, Ring Buffer, validazione o filtri interni del sensore): `Direzione reale → Direzione corretta → CircularDirectionFilter → Target lancetta → Smorzamento grafico 60 FPS`.
+  - **Filtro esponenziale vettoriale circolare ($O(1)$ tempo/memoria, aggiornato solo su nuovi campioni validi non-`CALMA` mediante `received_monotonic_ns`, senza rinormalizzazione):**
 
----
+  $$x = \cos\theta,\quad y = \sin\theta,\quad \beta(\Delta t) = 1 - e^{-\Delta t / \tau_{\text{signal}}} \quad (\tau_{\text{signal}} = 800\text{ ms})$$
+  $$x_f \leftarrow (1 - \beta)x_f + \beta x,\qquad y_f \leftarrow (1 - \beta)y_f + \beta y$$
+  $$R = \sqrt{x_f^2 + y_f^2} \in [0, 1],\qquad \theta_f = \operatorname{atan2}(y_f, x_f) \bmod 360^{\circ}$$
 
-## 4. Modalità Lookup Table (`SNAPSHOT` vs `INTERVAL_MEAN`)
+  - **Coerenza direzionale $R$:** con isteresi Schmitt (`R < 0.25` instabile, `R >= 0.35` coerente, guardia vettore nullo `R < 1e-6`), in caso di direzioni opposte o fortemente disperse l'angolo filtrato resta fermo evitando rotazioni arbitrarie di `360°`, mentre il quadrante segnala l'instabilità visiva (`Dir. instabile (R=...)`) lasciando intatta la validità scientifica `LIVE`. Reset automatico su disconnessione, errore o calma prolungata (`> 3,0 s`).
+  - **Smorzamento grafico 60 FPS:** aggiornamento esponenziale circolare indipendente dal frame rate su intervallo monotono $\Delta t \in [0.005,\; 0.250]\text{ s}$ (timer dedicato `16 ms` con `Qt.PreciseTimer`, `~60 FPS` effettivi attivo **solo** durante il transitorio, $\tau_{\text{graphical}} = 250\text{ ms}$, limite velocità angolare grafica `240°/s` che non ostacola rotazioni reali persistenti):
 
-Modulo: `gui_python/acquisition/period_lookup_recorder.py`.
+  $$\alpha(\Delta t) = 1 - e^{-\Delta t / \tau_{\text{graphical}}}, \qquad \theta_{\text{display}}^{(k+1)} = \bigl(\theta_{\text{display}}^{(k)} + \operatorname{clip}(\alpha(\Delta t) \cdot \Delta\theta,\; \pm 240^\circ\cdot\Delta t)\bigr) \bmod 360^{\circ}$$
 
-Per ogni intervallo concluso $I_n = (t_{n-1}, t_n]$:
+  - **Bypass completo:** disattivando `Smorzamento grafico lancetta`, **entrambi i filtri visivi** (`CircularDirectionFilter` e smorzamento 60 FPS + isteresi ricomparsa) vengono bypassati istantaneamente.
 
-- **`SNAPSHOT`:**
-  - Utilizza **esclusivamente l'ultimo campione ricevuto strettamente dentro $I_n$**.
-  - Se tale campione è invalido (es. `TIMEOUT`, `CHECKSUM_ERROR`, `SENSOR_ERROR`), registra quell'errore e **non** lo sostituisce con un campione valido precedente.
-  - Se nessun campione è arrivato dentro $I_n$, genera una riga `QualityCode.MISSING` con campi numerici `None`.
-- **`INTERVAL_MEAN`:**
-  - Aggrega tutti i campioni validi ricevuti dentro $I_n$: velocità media, minima, massima, deviazione standard campionaria (`ddof=1`, `None` se $n_{\text{valid}} < 2$), direzione media circolare (escludendo `CALM`) e risultante $R$.
-  - Se $0 < n_{\text{valid}} < n_{\text{received}}$ marca `QualityCode.PARTIAL_VALID`; se $n_{\text{received}} = 0$ marca `QualityCode.MISSING`; se $n_{\text{valid}} = 0$ registra l'errore dominante.
-  - Non attribuisce mai un singolo `sensor_status` o `checksum_ok` arbitrario a una riga aggregata (`None`).
+  - **Continuità stato grafico e isteresi di ricomparsa (P4):** lo stato scientifico (`QualityCode.CALM` a $v \le 0.0\text{ m/s}$), la visibilità della lancetta (`needle_visible`) e l'ultimo angolo visualizzato (`_last_display_direction_deg`) sono separati. In `CALMA`, `INVALID` o `DISCONNECTED` la lancetta è immediatamente nascosta (`display_direction_deg = None`); con smorzamento attivo, la ricomparsa della lancetta dopo `CALMA` richiede `2` campioni validi consecutivi (evitando lampeggiamenti su singoli impulsi isolati `0.1 m/s`, mentre i valori numerici si aggiornano immediatamente) e riprende in modo fluido dall'ultimo angolo preservato.
+  - **Arresto Zero-Work (P2/P3):** appena $|\Delta\theta - \alpha\Delta\theta| \le 0.25^\circ$, $\theta_{\text{display}}$ aggancia esattamente $\theta_{\text{target}}$ e il timer si ferma (`0` CPU a regime). Durante la calma continua, le variazioni della direzione grezza non generano alcun `paintEvent` ridondante sul quadrante. Il timer si arresta immediatamente anche su campione invalido, alla disconnessione o disattivando la casella.
 
 ---
 
-## 5. Statistiche Lineari, Circolari e Vettoriali (Batch e Online `O(1)`)
+## 4. Riferimento Temporale Monotono, Frequenza Effettiva e Grafici
 
-Moduli: `gui_python/analysis/circular_statistics.py`, `gui_python/analysis/wind_statistics.py`.
+Moduli: `gui_python/core/clock.py`, `gui_python/acquisition/acquisition_buffer.py`, `gui_python/gui/widgets/wind_speed_plot.py`.
 
-### 5.1 Velocità — Algoritmo Online di Welford
+- **Doppio timestamp per campione:** `received_monotonic_ns` (`time.monotonic_ns()`, immune a salti NTP/DST) per l'asse temporale relativo $t \ge 0\text{ s}$ e la frequenza effettiva; `received_timestamp_utc` (UTC ISO-8601) per la tracciabilità.
+- **Finestra scorrevole non negativa:** dato il tempo relativo $t_{\text{now}}$ dall'inizio della connessione live e la larghezza finestra $W \in \{30, 60, 120, 300, 600\}\text{ s}$:
 
-Su $N$ velocità valide $v_1, \dots, v_N$:
+$$x_{\min} = \max(0.0,\; t_{\text{now}} - W), \qquad x_{\max} = \max(W,\; t_{\text{now}})$$
 
-$$\mu_k = \mu_{k-1} + \frac{v_k - \mu_{k-1}}{k}, \qquad M_{2,k} = M_{2,k-1} + (v_k - \mu_{k-1})(v_k - \mu_k)$$
-
-$$s = \sqrt{\frac{M_{2,N}}{N - 1}} \quad (N \ge 2,\; \text{altrimenti } \text{None})$$
-
-### 5.2 Direzione — Media Circolare Unit-Vector
-
-Su $M$ direzioni valide non-calma $\theta_1, \dots, \theta_M$ (in radianti):
-
-$$\bar{S} = \frac{1}{M}\sum_{i=1}^{M} \sin(\theta_i), \qquad \bar{C} = \frac{1}{M}\sum_{i=1}^{M} \cos(\theta_i), \qquad R = \sqrt{\bar{S}^2 + \bar{C}^2} \in [0, 1]$$
-
-- Se $R \le \varepsilon$ ($\varepsilon = 10^{-6}$, es. $0^\circ$ e $180^\circ$ bilanciati), direzione media e deviazione circolare sono **indeterminate** (`None`).
-- Altrimenti:
-
-$$\bar{\theta} = \operatorname{atan2}(\bar{S}, \bar{C}) \bmod 360^{\circ}, \qquad \sigma_{\text{circ}} = \sqrt{\max\bigl(0, -2 \ln(R)\bigr)} \cdot \frac{180^{\circ}}{\pi}$$
-
-### 5.3 Media Vettoriale Pesata per la Velocità
-
-$$\bar{u} = \frac{1}{M}\sum_{i=1}^{M} v_i \sin(\theta_i), \qquad \bar{v} = \frac{1}{M}\sum_{i=1}^{M} v_i \cos(\theta_i)$$
-
-$$v_{\text{vec}} = \sqrt{\bar{u}^2 + \bar{v}^2}, \qquad \theta_{\text{vec}} = \operatorname{atan2}(\bar{u}, \bar{v}) \bmod 360^{\circ} \quad (v_{\text{vec}} > \varepsilon)$$
-
-### 5.4 Indipendenza `RAW_VALID` vs `LOOKUP_TABLE`
-
-`MeasurementPeriodManager` mantiene due accumulatori `OnlineWindStatistics` indipendenti in memoria costante `O(1)`: entrambi riflettono **l'intero periodo attivo** anche dopo l'eviction FIFO oltre `2.000` righe nella Lookup Table.
+- **Frequenza effettiva:** calcolata sugli intervalli monotoni dei campioni realmente ricevuti in finestra scorrevole (mai assunta pari a `5,0 Hz` nominali); mostrata come `N/D` quando disconnesso.
+- **Discontinuità e wrap angolari:**
+  - `break_direction_wraps()` inserisce `NaN` tra campioni adiacenti con $|\Delta\theta| > 180^\circ$ per evitare linee verticali artefatte sul grafico direzione.
+  - `downsample_peak_preserving()` preserva minimo e massimo locale per bucket quando la finestra supera `2.000` punti, mantenendo visibili le raffiche senza appesantire il rendering.

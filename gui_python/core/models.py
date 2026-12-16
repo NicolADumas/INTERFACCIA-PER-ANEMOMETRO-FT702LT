@@ -1,4 +1,4 @@
-"""Core domain models and enumerations for FT702LT Wind DAQ (V1.3.1 Single Hardware Source)."""
+"""Core domain models and enumerations for FT702LT V1.4 — Real-Time Wind Monitoring."""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ from typing import Optional
 
 class DataSourceType(str, Enum):
     DIRECT_RS485 = "DIRECT_RS485"
-    HARDWARE = "HARDWARE"  # Temporary Arduino Uno R3 legacy fallback pending FA05 physical gate
 
     @property
     def is_hardware(self) -> bool:
@@ -24,19 +23,15 @@ class QualityCode(str, Enum):
     TIMEOUT = "TIMEOUT"
     FRAME_ERROR = "FRAME_ERROR"
     RANGE_ERROR = "RANGE_ERROR"
-    MISSING = "MISSING"
     STALE = "STALE"
     QUEUE_OVERFLOW = "QUEUE_OVERFLOW"
     DISCONNECTED = "DISCONNECTED"
-    ARDUINO_RESET = "ARDUINO_RESET"  # Temporary until FA05 physical gate
     TIMING_OVERRUN = "TIMING_OVERRUN"
-    PARTIAL_VALID = "PARTIAL_VALID"
 
 
 class ConnectionState(str, Enum):
     DISCONNECTED = "DISCONNECTED"
     CONNECTING = "CONNECTING"
-    ARDUINO_CONNECTED = "ARDUINO_CONNECTED"  # Temporary until FA05 physical gate
     WAITING_SENSOR = "WAITING_SENSOR"
     LIVE = "LIVE"
     DEGRADED = "DEGRADED"
@@ -44,28 +39,9 @@ class ConnectionState(str, Enum):
     ERROR = "ERROR"
 
 
-class SessionState(str, Enum):
-    """Lifecycle state of the temporary in-RAM measurement period."""
-
-    IDLE = "IDLE"
-    RECORDING = "RECORDING"
-    COMPLETED = "COMPLETED"
-    INTERRUPTED = "INTERRUPTED"
-
-
-class SamplingMode(str, Enum):
-    SNAPSHOT = "SNAPSHOT"
-    INTERVAL_MEAN = "INTERVAL_MEAN"
-
-
 class DirectionReference(str, Enum):
     SENSOR_RELATIVE = "SENSOR_RELATIVE"
     TRUE_NORTH_VERIFIED = "TRUE_NORTH_VERIFIED"
-
-
-class StatisticsSource(str, Enum):
-    RAW_VALID = "RAW_VALID"
-    LOOKUP_TABLE = "LOOKUP_TABLE"
 
 
 @dataclass(frozen=True)
@@ -75,9 +51,6 @@ class RevisionSnapshot:
     acquisition_rev: int = 0
     buffer_rev: int = 0
     connection_rev: int = 0
-    period_rev: int = 0
-    lut_rev: int = 0
-    stats_rev: int = 0
     diagnostics_rev: int = 0
 
 
@@ -87,8 +60,6 @@ class WindSample:
 
     sequence_id: int
     connection_id: str
-    arduino_ms: Optional[int]
-    arduino_unwrapped_ms: Optional[int]
     received_monotonic_ns: int
     received_timestamp_utc: str
     wind_speed_mps: Optional[float]
@@ -114,38 +85,8 @@ class WindSample:
 
 
 @dataclass(frozen=True)
-class LookupRow:
-    """Lookup Table row representing a scheduled interval (t_(n-1), t_n] in RAM."""
-
-    session_id: str
-    sample_index: int
-    t_s: float
-    timestamp_utc: str
-    window_start_s: float
-    window_end_s: float
-    arduino_ms: Optional[int]
-    received_timestamp_utc: Optional[str]
-    sample_age_ms: Optional[float]
-    wind_speed_mps: Optional[float]
-    wind_dir_raw_deg: Optional[float]
-    wind_dir_corrected_deg: Optional[float]
-    sensor_status: Optional[str]
-    checksum_ok: Optional[bool]
-    is_valid: bool
-    quality_code: QualityCode
-    n_received: Optional[int]
-    n_valid: Optional[int]
-    n_invalid: Optional[int]
-    speed_min_mps: Optional[float]
-    speed_max_mps: Optional[float]
-    speed_std_mps: Optional[float]
-    direction_resultant: Optional[float]
-    source: DataSourceType
-
-
-@dataclass(frozen=True)
 class ControlMessage:
-    """Control/diagnostic message emitted by a DataSource (e.g. CUE_SENT or Arduino #)."""
+    """Control/diagnostic message emitted by DirectRS485DataSource (e.g. CUE_SENT)."""
 
     kind: str
     params: dict[str, str]
@@ -169,7 +110,6 @@ class DiagnosticsSnapshot:
     format_errors: int = 0
     talker_id_errors: int = 0
     non_ascii_errors: int = 0
-    arduino_resets: int = 0
     com_port: str = ""
     baud_rate: int = 19200
     nominal_rate_hz: float = 5.0

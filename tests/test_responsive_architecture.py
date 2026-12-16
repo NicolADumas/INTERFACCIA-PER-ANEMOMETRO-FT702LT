@@ -49,7 +49,6 @@ from gui_python.core.models import (
     ConnectionState,
     DataSourceType,
     QualityCode,
-    SamplingMode,
     WindSample,
 )
 
@@ -350,11 +349,8 @@ def test_design_tokens_qss_cache_pt_fonts_and_zero_widget_duplication(qapp, tmp_
     try:
         initial_ids = {
             "connection": id(win.connection_panel),
-            "measurement": id(win.measurement_panel),
             "plot": id(win.plot_widget),
             "compass": id(win.compass_widget),
-            "lut": id(win.lookup_widget),
-            "stats": id(win.statistics_panel),
             "diag": id(win.diagnostics_panel),
             "controller": id(win.controller),
         }
@@ -377,17 +373,13 @@ def test_design_tokens_qss_cache_pt_fonts_and_zero_widget_duplication(qapp, tmp_
             m_left, m_top, _, _ = win._main_layout.getContentsMargins()
             assert m_left == tok.outer_margin and m_top == tok.outer_margin
             assert win.connection_panel.connect_btn.minimumHeight() >= tok.button_min_height
-            assert win.measurement_panel.start_btn.minimumHeight() >= tok.button_min_height
-            assert win.lookup_widget.table.verticalHeader().defaultSectionSize() == tok.table_row_height
+            assert win.compass_scroll.minimumWidth() == tok.compass_panel_min_width
 
             # Zero button clipping (DESIGN-05)
             for btn in (
                 win.connection_panel.refresh_btn,
                 win.connection_panel.connect_btn,
                 win.connection_panel.stop_btn,
-                win.measurement_panel.start_btn,
-                win.measurement_panel.stop_btn,
-                win.measurement_panel.reset_btn,
                 win.plot_widget.live_btn,
             ):
                 tw = btn.fontMetrics().horizontalAdvance(btn.text())
@@ -395,11 +387,8 @@ def test_design_tokens_qss_cache_pt_fonts_and_zero_widget_duplication(qapp, tmp_
 
             # Exact same Python widget/controller instances (DESIGN-07)
             assert id(win.connection_panel) == initial_ids["connection"]
-            assert id(win.measurement_panel) == initial_ids["measurement"]
             assert id(win.plot_widget) == initial_ids["plot"]
             assert id(win.compass_widget) == initial_ids["compass"]
-            assert id(win.lookup_widget) == initial_ids["lut"]
-            assert id(win.statistics_panel) == initial_ids["stats"]
             assert id(win.diagnostics_panel) == initial_ids["diag"]
             assert id(win.controller) == initial_ids["controller"]
 
@@ -435,9 +424,9 @@ def test_all_widgets_responsive_adaptation_across_five_profiles(
         assert win.current_layout_profile == expected_profile
         tok = get_design_tokens(expected_profile)
 
-        # WIDGET-01, WIDGET-02, WIDGET-12: ConnectionPanel, MeasurementPanel, StatusBar visible & non-overlapping
+        # WIDGET-01, WIDGET-12: ConnectionPanel & StatusBar visible; DiagnosticsPanel collapsed by default
         assert win.connection_panel.isVisible()
-        assert win.measurement_panel.isVisible()
+        assert win.diagnostics_panel.isVisible() is False
         assert win.status_bar.isVisible()
         assert expected_profile.value in win.status_profile_lbl.text()
         assert "DIRECT RS485" in win.status_source_lbl.text()
@@ -469,45 +458,22 @@ def test_all_widgets_responsive_adaptation_across_five_profiles(
         assert r_dial.width() >= tok.compass_min_diameter
         assert r_dial.height() >= tok.compass_min_diameter
 
-        # WIDGET-05, WIDGET-06, WIDGET-07: LookupTable, StatisticsPanel, DiagnosticsPanel layout
-        assert win.lookup_widget.table.verticalHeader().defaultSectionSize() == tok.table_row_height
-        expected_stats_dir = (
-            QBoxLayout.Direction.LeftToRight
-            if tok.statistics_side_by_side
-            else QBoxLayout.Direction.TopToBottom
+        # Collapsible DiagnosticsPanel expands without overlap across all 5 responsive profiles
+        assert not hasattr(win, "tabs")
+        assert not hasattr(win, "lookup_widget")
+        assert not hasattr(win, "statistics_panel")
+        assert not hasattr(win, "measurement_panel")
+        _assert_no_overlap(
+            [win.connection_panel, win.plot_widget, win.compass_scroll],
+            win,
         )
-        assert win.statistics_panel._cards_layout.direction() == expected_stats_dir
-
-        if expected_profile == LayoutProfile.ULTRA:
-            assert not win.tabs.isVisible()
-            assert win.lower_splitter.isVisible()
-            assert win.lookup_widget.isVisible()
-            assert win.statistics_panel.isVisible()
-            assert win.diagnostics_panel.isVisible()
-            _assert_no_overlap(
-                [win.lookup_widget, win.statistics_panel, win.diagnostics_panel],
-                win,
-            )
-        elif expected_profile == LayoutProfile.EXTENDED:
-            assert win.lower_splitter.isVisible()
-            assert win.lookup_widget.isVisible()
-            assert win.tabs.isVisible()
-            # Only the active tab inside win.tabs may be visible (no tab page overlap!)
-            assert win.tabs.currentWidget().isVisible()
-            for i in range(win.tabs.count()):
-                if i != win.tabs.currentIndex():
-                    assert not win.tabs.widget(i).isVisible()
-            _assert_no_overlap([win.lookup_widget, win.tabs], win)
-        else:
-            assert not win.lower_splitter.isVisible()
-            assert win.tabs.isVisible()
-            assert win._lower_layout.indexOf(win.tabs) >= 0
-            # Only the active tab inside win.tabs may be visible (no tab page overlap!)
-            assert win.tabs.currentWidget().isVisible()
-            for i in range(win.tabs.count()):
-                if i != win.tabs.currentIndex():
-                    assert not win.tabs.widget(i).isVisible()
-            _assert_no_overlap([win.measurement_panel, win.tabs], win)
+        win.set_diagnostics_visible(True)
+        qapp.processEvents()
+        assert win.diagnostics_panel.isVisible()
+        _assert_no_overlap(
+            [win.connection_panel, win.plot_widget, win.compass_scroll, win.diagnostics_panel],
+            win,
+        )
 
         # WIDGET-11: Scroll areas configured for accessible fallback
         assert win.compass_scroll.verticalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAsNeeded
@@ -672,8 +638,7 @@ def test_responsive_performance_zero_churn_zero_signal_dup_and_live_recording(qa
             time.sleep(0.02)
         assert win.controller.app_state.connection_state == ConnectionState.LIVE
 
-        win._start_measurement(0.2, SamplingMode.SNAPSHOT.value)
-        # Transition across all 5 profiles WHILE actively recording!
+        # Transition across all 5 profiles WHILE streaming live!
         for w, h in ((1280, 720), (1920, 1080), (2560, 1440), (3840, 2160), (1600, 900)):
             win.resize(w, h)
             win.flush_responsive_layout(use_hysteresis=False)
@@ -682,18 +647,13 @@ def test_responsive_performance_zero_churn_zero_signal_dup_and_live_recording(qa
                 win._refresh_ui()
                 time.sleep(0.035)
 
-        win._stop_measurement()
-        qapp.processEvents()
         win._stop_connection()
         qapp.processEvents()
 
-        lut_rows = win.controller.period_manager.get_lut_rows()
-        lut_indices = [r.sample_index for r in lut_rows]
-        counters = win.controller.get_period_counters()
-        assert len(lut_indices) >= 3
-        assert counters.n_raw_samples >= 5
-        # Sample indices strictly sequential without gaps
-        assert lut_indices == list(range(lut_indices[0], lut_indices[0] + len(lut_indices)))
+        diag = win.controller.get_diagnostics()
+        assert diag.dropped_samples == 0
+        assert diag.valid_responses >= 5
+        assert len(win.controller.live_buffer) >= 5
     finally:
         _close_window(qapp, win)
 
@@ -784,9 +744,8 @@ def test_matrix_32_resolution_dpi_headless_geometry(
         assert r_readout.bottom() <= r_ctrl.top() + 1
 
         # Top-level sections never overlap
-        lower_container = win.lower_splitter if win.lower_splitter.isVisible() else win.tabs
         _assert_no_overlap(
-            [win.connection_panel, win.plot_widget, win.compass_scroll, win.measurement_panel, lower_container],
+            [win.connection_panel, win.plot_widget, win.compass_scroll, win.diagnostics_panel],
             win,
         )
 

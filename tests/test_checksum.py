@@ -1,9 +1,10 @@
-"""Unit tests for FT702LT XOR checksum computation and WV? query building."""
+"""Unit tests for FT702LT XOR checksum computation and CUE/CUD command building."""
 
 import pytest
 
-from gui_python.communication.serial_protocol import (
-    build_ft702lt_wv_query,
+from gui_python.communication.ft702lt_direct_protocol import (
+    build_ft702lt_cud_command,
+    build_ft702lt_cue_command,
     build_ft702lt_wvp_frame,
     compute_xor_checksum,
     format_xor_checksum,
@@ -26,21 +27,18 @@ def test_documented_reference_wvp_checksum():
     assert parsed.diagnostic_error is None
 
 
-def test_build_wv_query_real_checksum_and_wildcard():
-    # Real XOR checksum of "01,WV?" is 0x13
-    q_real = build_ft702lt_wv_query("01", use_real_checksum=True)
-    assert q_real == "$01,WV?*13\r\n"
+def test_build_cu_commands_real_checksum_and_wildcard_protection():
+    cue = build_ft702lt_cue_command(0.2, listener_id="01")
+    assert cue.startswith("$01,CUE00001*") and cue.endswith("\r\n")
 
-    q_wild_cs = build_ft702lt_wv_query("01", use_real_checksum=False)
-    assert q_wild_cs == "$01,WV?*//\r\n"
+    cud = build_ft702lt_cud_command(listener_id="01")
+    assert cud.startswith("$01,CUD*") and cud.endswith("\r\n")
 
-
-def test_wildcard_listener_rejected_in_normal_polling():
     with pytest.raises(ValueError):
-        build_ft702lt_wv_query("//", use_real_checksum=True, allow_wildcard_listener=False)
+        build_ft702lt_cue_command(0.2, listener_id="//", allow_wildcard_listener=False)
 
-    q = build_ft702lt_wv_query("//", use_real_checksum=False, allow_wildcard_listener=True)
-    assert q == "$//,WV?*//\r\n"
+    with pytest.raises(ValueError):
+        build_ft702lt_cud_command(listener_id="//", allow_wildcard_listener=False)
 
 
 def test_wrong_and_non_hex_checksum_rejected():

@@ -27,22 +27,17 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSplitter,
     QStatusBar,
-    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from gui_python.acquisition.acquisition_controller import AcquisitionController
 from gui_python.communication.direct_rs485_source import DirectRS485DataSource
-from gui_python.communication.serial_worker import SerialDataSource
 from gui_python.core.config import AppConfig
 from gui_python.core.models import (
     ConnectionState,
     DataSourceType,
-    DirectionReference,
     QualityCode,
-    SamplingMode,
-    SessionState,
 )
 from gui_python.core.preferences import (
     DEFAULT_PREFERENCES_PATH,
@@ -64,9 +59,6 @@ from gui_python.gui.theme import COLORS, build_stylesheet
 from gui_python.gui.widgets.connection_panel import ConnectionPanel
 from gui_python.gui.widgets.diagnostics_panel import DiagnosticsPanel
 from gui_python.gui.widgets.display_settings_dialog import DisplaySettingsDialog
-from gui_python.gui.widgets.lookup_table import LookupTableWidget
-from gui_python.gui.widgets.measurement_panel import MeasurementPanel
-from gui_python.gui.widgets.statistics_panel import StatisticsPanel
 from gui_python.gui.widgets.wind_compass import WindCompassWidget
 from gui_python.gui.widgets.wind_speed_plot import WindSpeedPlotWidget
 
@@ -113,7 +105,6 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(960, 640)
 
         self._screen_signal_connected = False
-        self._active_lower_mode: Optional[str] = None
         self._qss_apply_count: int = 0
         self._last_applied_profile: Optional[LayoutProfile] = None
         self._window_mode: WindowMode = WindowMode.WINDOWED
@@ -125,15 +116,12 @@ class MainWindow(QMainWindow):
         )
         self._last_display_notice: str = ""
 
-        # V1.2 P06 Global Zero-Work rendering state & telemetry counters
+        # V1.2/V1.4 Global Zero-Work rendering state & telemetry counters
         self._last_ui_revisions = None
         self._last_ui_time_bucket: int = -1
-        self._last_ui_basis = None
-        self._last_lut_rev: int = -1
-        self._last_stats_rev: int = -1
         self._last_diag_rev: int = -1
-        self._last_stats_update_mono: float = 0.0
         self._last_diag_update_mono: float = 0.0
+        self._diagnostics_visible: bool = False
         self._render_suspended_minimized: bool = False
         self.gui_rendered_ticks: int = 0
         self.gui_skipped_ticks: int = 0
@@ -210,6 +198,35 @@ class MainWindow(QMainWindow):
     def qss_apply_count(self) -> int:
         return self._qss_apply_count
 
+    @property
+    def is_diagnostics_visible(self) -> bool:
+        return self._diagnostics_visible
+
+    def set_diagnostics_visible(self, visible: bool) -> None:
+        """Show or hide the collapsible DiagnosticsPanel while reclaiming main workspace height."""
+        flag = bool(visible)
+        if self._diagnostics_visible == flag and self._lower_widget.isVisible() == flag:
+            return
+        if self._diagnostics_visible and not flag and self._last_applied_profile is not None:
+            # Capture current expanded splitter ratio before collapsing
+            self._capture_current_profile_splitters(self._last_applied_profile.value)
+
+        self._diagnostics_visible = flag
+        self.connection_panel.set_diagnostics_visible(flag)
+        self._lower_widget.setVisible(flag)
+
+        if flag:
+            self._apply_splitter_ratios(
+                self._responsive.current_tokens,
+                self._responsive.last_metrics,
+            )
+            # Refresh diagnostics immediately when expanded so user sees up-to-date metrics
+            self._last_diag_rev = -1
+            self._refresh_ui(force=True)
+        else:
+            vp_h = max(640, self.height())
+            self.v_splitter.setSizes([vp_h, 0])
+
     def flush_responsive_layout(self, *, use_hysteresis: bool = True) -> bool:
         """Immediately apply pending responsive profile update (for deterministic tests)."""
         return self._responsive.apply_now(force=False, use_hysteresis=use_hysteresis)
@@ -261,52 +278,39 @@ class MainWindow(QMainWindow):
         self.h_splitter.setStretchFactor(1, 3)
         self._upper_layout.addWidget(self.h_splitter, stretch=1)
 
-        # Live KPI Strip: Velocità | Direzione | Stato | Checksum
+        # Live KPI Strip (essential measurements only: Speed & Geographic Direction)
         self._kpi_row = QHBoxLayout()
         self._kpi_row.setSpacing(8)
         self.kpi_speed = self._build_kpi_card("Velocità istantanea", "--.- m/s")
-        self.kpi_dir = self._build_kpi_card("Direzione (corretta / grezza)", "---°")
-        self.kpi_status = self._build_kpi_card("Stato sensore / Qualità", "DISCONNESSO")
-        self.kpi_checksum = self._build_kpi_card("Integrità Checksum", "—")
-        for card, _ in (self.kpi_speed, self.kpi_dir, self.kpi_status, self.kpi_checksum):
+        self.kpi_dir = self._build_kpi_card(
+            "Direzione geografica (corretta / grezza)", "---°"
+        )
+        for card, _ in (self.kpi_speed, self.kpi_dir):
             self._kpi_row.addWidget(card, stretch=1)
         self._upper_layout.addLayout(self._kpi_row, stretch=0)
 
         self.v_splitter.addWidget(self._upper_widget)
 
-        # 3. Lower section: Measurement Controls + Responsive Container (Tabs / Side-by-Side)
+        # 3. Lower section: Collapsible Serial Diagnostics Panel (hidden by default)
         self._lower_widget = QWidget()
         self._lower_layout = QVBoxLayout(self._lower_widget)
         self._lower_layout.setContentsMargins(0, 0, 0, 0)
         self._lower_layout.setSpacing(6)
 
-        self.measurement_panel = MeasurementPanel()
-        self._lower_layout.addWidget(self.measurement_panel, stretch=0)
-
-        # Single-instance lower panels (NEVER duplicated; reparented cleanly across profiles)
-        self.lower_splitter = QSplitter(Qt.Orientation.Horizontal, self._lower_widget)
-        self.lower_splitter.setChildrenCollapsible(False)
-        self.lower_splitter.setMinimumHeight(110)
-
-        self.tabs = QTabWidget(self._lower_widget)
-        self.tabs.setMinimumHeight(110)
-
-        self.lookup_widget = LookupTableWidget()
-        self.statistics_panel = StatisticsPanel()
         self.diagnostics_panel = DiagnosticsPanel(
             max_log_lines=self._config.gui.diagnostics_log_max_lines
         )
-
-        self._lower_layout.addWidget(self.lower_splitter, stretch=1)
-        self._lower_layout.addWidget(self.tabs, stretch=1)
+        self.diagnostics_panel.setMinimumHeight(130)
+        self._lower_layout.addWidget(self.diagnostics_panel, stretch=1)
+        self._lower_widget.setVisible(False)
 
         self.v_splitter.addWidget(self._lower_widget)
-        self.v_splitter.setStretchFactor(0, 60)
-        self.v_splitter.setStretchFactor(1, 40)
+        self.v_splitter.setStretchFactor(0, 74)
+        self.v_splitter.setStretchFactor(1, 26)
 
         self._main_layout.addWidget(self.v_splitter, stretch=1)
 
-        # 4. Scientific Status Bar (Profile, Viewport DIP, Scaling, Source, Session)
+        # 4. Scientific Status Bar (Profile, Viewport DIP, Scaling, Source)
         self.status_bar = QStatusBar(self)
         self.status_bar.setSizeGripEnabled(True)
         self.setStatusBar(self.status_bar)
@@ -315,7 +319,6 @@ class MainWindow(QMainWindow):
         self.status_viewport_lbl = QLabel("Viewport: —")
         self.status_dpi_lbl = QLabel("Scaling: 100%")
         self.status_source_lbl = QLabel("Sorgente: DIRECT RS485")
-        self.status_session_lbl = QLabel("Periodo: INATTIVO")
 
         self.status_bar.addWidget(self.status_profile_lbl)
         self.status_bar.addWidget(QLabel("│"))
@@ -323,8 +326,6 @@ class MainWindow(QMainWindow):
         self.status_bar.addWidget(QLabel("│"))
         self.status_bar.addWidget(self.status_dpi_lbl)
         self.status_bar.addPermanentWidget(self.status_source_lbl)
-        self.status_bar.addPermanentWidget(QLabel("│"))
-        self.status_bar.addPermanentWidget(self.status_session_lbl)
 
     @staticmethod
     def _build_kpi_card(title: str, initial_value: str) -> tuple[QFrame, QLabel]:
@@ -629,123 +630,45 @@ class MainWindow(QMainWindow):
         self._lower_layout.setSpacing(sp)
         self._kpi_row.setSpacing(sp)
 
-        # 3. Propagate tokens to all 7 existing widget instances (zero widget creation)
+        # 3. Propagate tokens to all active CU monitoring widget instances (zero widget creation)
         self.connection_panel.apply_tokens(tokens)
-        self.measurement_panel.apply_tokens(tokens)
         self.plot_widget.apply_tokens(tokens)
         self.compass_widget.apply_tokens(tokens)
         self.compass_scroll.setMinimumWidth(tokens.compass_panel_min_width)
-        self.lookup_widget.apply_tokens(tokens)
-        self.statistics_panel.apply_tokens(tokens)
         self.diagnostics_panel.apply_tokens(tokens)
 
         # Update KPI font size smoothly
         for _, lbl_v in (self.kpi_speed, self.kpi_dir):
             lbl_v.setStyleSheet(f"font-size: {tokens.kpi_value_font_pt}pt; font-weight: 700;")
 
-        # 4. Rearrange single-instance lower panels (TABS / LUT_AND_TABS / THREE_PANE)
-        if self._active_lower_mode != tokens.lower_layout_mode:
-            self._arrange_lower_panels(tokens.lower_layout_mode)
-
-        # 5. Apply per-profile splitter proportions safely scaled to current viewport
+        # 4. Apply per-profile splitter proportions reclaiming space freed by DAQ removal
         self._apply_splitter_ratios(tokens, metrics)
         self._update_status_bar_metrics(metrics)
-
-    def _arrange_lower_panels(self, mode: str) -> None:
-        """Reparent the EXACT SAME Lookup/Statistics/Diagnostics instances without cloning."""
-        # Remember currently active tab widget when in tabbed mode
-        prev_tab_widget = self.tabs.currentWidget() if self.tabs.count() > 0 else None
-
-        # Detach from tabs cleanly without deleting any widget
-        while self.tabs.count() > 0:
-            self.tabs.removeTab(0)
-
-        # Hide panels temporarily before reparenting so QTabWidget controls page visibility cleanly
-        for w in (self.lookup_widget, self.statistics_panel, self.diagnostics_panel):
-            w.setVisible(False)
-            if w.parent() is self.lower_splitter:
-                w.setParent(self._lower_widget)
-
-        if self.tabs.parent() is self.lower_splitter:
-            self.tabs.setParent(self._lower_widget)
-
-        if mode == "TABS":
-            self.lower_splitter.setVisible(False)
-            if self._lower_layout.indexOf(self.tabs) < 0:
-                self._lower_layout.addWidget(self.tabs, stretch=1)
-            self.tabs.addTab(self.lookup_widget, "Lookup Table")
-            self.tabs.addTab(self.statistics_panel, "Statistiche")
-            self.tabs.addTab(self.diagnostics_panel, "Diagnostica")
-            target_idx = 0
-            if prev_tab_widget is not None:
-                idx = self.tabs.indexOf(prev_tab_widget)
-                if idx >= 0:
-                    target_idx = idx
-            self.tabs.setCurrentIndex(target_idx)
-            # Let QTabWidget manage which page is visible (NEVER force inactive pages visible)
-            self.tabs.setVisible(True)
-
-        elif mode == "LUT_AND_TABS":
-            # EXTENDED (2560x1440): Lookup Table visible alongside Statistics/Diagnostics tabs
-            if self._lower_layout.indexOf(self.tabs) >= 0:
-                self._lower_layout.removeWidget(self.tabs)
-            self.tabs.addTab(self.statistics_panel, "Statistiche")
-            self.tabs.addTab(self.diagnostics_panel, "Diagnostica")
-            target_idx = 0
-            if prev_tab_widget in (self.statistics_panel, self.diagnostics_panel):
-                idx = self.tabs.indexOf(prev_tab_widget)
-                if idx >= 0:
-                    target_idx = idx
-            self.tabs.setCurrentIndex(target_idx)
-            self.lower_splitter.addWidget(self.lookup_widget)
-            self.lower_splitter.addWidget(self.tabs)
-            self.lower_splitter.setStretchFactor(0, 55)
-            self.lower_splitter.setStretchFactor(1, 45)
-            self.lookup_widget.setVisible(True)
-            self.tabs.setVisible(True)
-            self.lower_splitter.setVisible(True)
-
-        elif mode == "THREE_PANE":
-            # ULTRA (3840x2160): Lookup Table | Statistics | Diagnostics all visible simultaneously
-            self.tabs.setVisible(False)
-            self.lower_splitter.addWidget(self.lookup_widget)
-            self.lower_splitter.addWidget(self.statistics_panel)
-            self.lower_splitter.addWidget(self.diagnostics_panel)
-            self.lower_splitter.setStretchFactor(0, 44)
-            self.lower_splitter.setStretchFactor(1, 30)
-            self.lower_splitter.setStretchFactor(2, 26)
-            self.lookup_widget.setVisible(True)
-            self.statistics_panel.setVisible(True)
-            self.diagnostics_panel.setVisible(True)
-            self.lower_splitter.setVisible(True)
-
-        self._active_lower_mode = mode
 
     def _apply_splitter_ratios(self, tokens: DesignTokens, metrics: ScreenMetrics) -> None:
         pname = tokens.profile.value
         vp_w = max(960, metrics.viewport_width_dip)
         vp_h = max(640, metrics.viewport_height_dip)
 
+        # Reclaim vertical space generously for Plots + Compass + KPI strip vs Autonomous Diagnostics
+        default_v = (
+            (0.72, 0.28)
+            if tokens.profile in (LayoutProfile.COMPACT, LayoutProfile.STANDARD)
+            else (0.76, 0.24)
+        )
         h_ratios = self._prefs.get_splitter_ratios(pname, "h", tokens.h_splitter_ratios)
-        v_ratios = self._prefs.get_splitter_ratios(pname, "v", tokens.v_splitter_ratios)
+        v_ratios = self._prefs.get_splitter_ratios(pname, "v", default_v)
 
         self.h_splitter.setSizes([int(vp_w * h_ratios[0]), int(vp_w * h_ratios[1])])
-        self.v_splitter.setSizes([int(vp_h * v_ratios[0]), int(vp_h * v_ratios[1])])
-
-        if tokens.lower_layout_mode == "LUT_AND_TABS" and self.lower_splitter.count() == 2:
-            l_ratios = self._prefs.get_splitter_ratios(pname, "lower", (0.55, 0.45))
-            self.lower_splitter.setSizes([int(vp_w * l_ratios[0]), int(vp_w * l_ratios[1])])
-        elif tokens.lower_layout_mode == "THREE_PANE" and self.lower_splitter.count() == 3:
-            l_ratios = self._prefs.get_splitter_ratios(pname, "lower", (0.44, 0.30, 0.26))
-            self.lower_splitter.setSizes(
-                [int(vp_w * l_ratios[0]), int(vp_w * l_ratios[1]), int(vp_w * l_ratios[2])]
-            )
+        if self._diagnostics_visible:
+            self.v_splitter.setSizes([int(vp_h * v_ratios[0]), int(vp_h * v_ratios[1])])
+        else:
+            self.v_splitter.setSizes([vp_h, 0])
 
     def _capture_current_profile_splitters(self, profile_name: str) -> None:
-        self._prefs.set_splitter_ratios(profile_name, "v", self.v_splitter.sizes())
+        if self._diagnostics_visible:
+            self._prefs.set_splitter_ratios(profile_name, "v", self.v_splitter.sizes())
         self._prefs.set_splitter_ratios(profile_name, "h", self.h_splitter.sizes())
-        if self.lower_splitter.isVisible() and self.lower_splitter.count() >= 2:
-            self._prefs.set_splitter_ratios(profile_name, "lower", self.lower_splitter.sizes())
 
     def _update_status_bar_metrics(self, metrics: ScreenMetrics) -> None:
         prof = self._responsive.current_profile.value
@@ -865,62 +788,17 @@ class MainWindow(QMainWindow):
         return prefs.save(self._preferences_path)
 
     def _connect_signals(self) -> None:
-        self.connection_panel.connect_hardware_requested.connect(self._connect_hardware)
         self.connection_panel.connect_direct_rs485_requested.connect(self._connect_direct_rs485)
         self.connection_panel.stop_requested.connect(self._stop_connection)
+        self.connection_panel.diagnostics_toggled.connect(self.set_diagnostics_visible)
         self.connection_panel.settings_requested.connect(self.open_display_settings_dialog)
         self.connection_panel.exit_fullscreen_requested.connect(self.exit_fullscreen)
 
         self.compass_widget.offset_changed.connect(self._on_offset_changed)
-        self.compass_widget.reference_changed.connect(self._on_reference_changed)
-
-        self.measurement_panel.start_measurement_requested.connect(self._start_measurement)
-        self.measurement_panel.stop_measurement_requested.connect(self._stop_measurement)
-        self.measurement_panel.reset_period_requested.connect(self._reset_period)
-
-        self.diagnostics_panel.send_command_requested.connect(self._send_diagnostic_cmd)
-        self.tabs.currentChanged.connect(self._on_lower_tab_changed)
-        self.statistics_panel.basis_combo.currentIndexChanged.connect(
-            lambda: self._refresh_ui(force=True)
-        )
-
-    def _on_lower_tab_changed(self, _index: int) -> None:
-        """Immediately synchronize newly activated lower tab (Zero-Work P06)."""
-        self._refresh_ui(force=True)
-
-    def _is_lower_panel_active(self, widget: QWidget) -> bool:
-        """Return False when widget sits on an inactive QTabWidget tab."""
-        idx = self.tabs.indexOf(widget)
-        if idx != -1:
-            return self.tabs.currentWidget() is widget
-        return True
 
     # ------------------------------------------------------------------
     # Actions & slots
     # ------------------------------------------------------------------
-
-    def _connect_hardware(self, port: str) -> None:
-        if not port:
-            QMessageBox.warning(
-                self,
-                "Porta COM mancante",
-                "Nessuna porta COM selezionata. Collegare Arduino Uno R3 (legacy) e premere 'Aggiorna porte'.",
-            )
-            self.connection_panel.refresh_ports()
-            return
-
-        self.plot_widget.reset_origin()
-        source = SerialDataSource(
-            port=port,
-            baud_rate=self._config.serial.usb_baud,
-            event_queue=self._controller.event_queue,
-            ready_timeout_s=self._config.serial.ready_timeout_s,
-            read_timeout_s=self._config.serial.read_timeout_s,
-            direction_offset_deg=self._controller.app_state.direction_offset_deg,
-            calm_threshold_mps=self._config.acquisition.calm_speed_threshold_mps,
-            on_queue_overflow=self._controller.notify_sample_queue_overflow,
-        )
-        self._controller.connect_source(source)
 
     def _connect_direct_rs485(
         self, port: str, baud_rate: int, enable_cu: bool, interval_s: float
@@ -950,6 +828,54 @@ class MainWindow(QMainWindow):
         )
         self._controller.connect_source(source)
 
+    def apply_verified_cu_setup(
+        self,
+        *,
+        port: str,
+        baud_rate: int = 19200,
+        acquisition_interval_s: float = 0.2,
+        listener_id: str = "01",
+        auto_connect: bool = True,
+        serial_factory=None,
+    ) -> None:
+        """Apply verified Guided Sensor Setup parameters for Direct USB-RS485 CU mode (V1.4 D03).
+
+        Never instantiates any QUERY components; connects passively (`enable_cu=False`)
+        when CU was already verified by GuidedSensorSetupDialog.
+        """
+        self._config.serial.listener_id = str(listener_id)
+        idx_mode = self.connection_panel.mode_combo.findData(DataSourceType.DIRECT_RS485.value)
+        if idx_mode >= 0:
+            self.connection_panel.mode_combo.setCurrentIndex(idx_mode)
+        if port:
+            if self.connection_panel.port_combo.findData(port) < 0:
+                self.connection_panel.port_combo.addItem(port, port)
+            idx_port = self.connection_panel.port_combo.findData(port)
+            if idx_port >= 0:
+                self.connection_panel.port_combo.setCurrentIndex(idx_port)
+        idx_baud = self.connection_panel.rs485_baud_combo.findData(int(baud_rate))
+        if idx_baud >= 0:
+            self.connection_panel.rs485_baud_combo.setCurrentIndex(idx_baud)
+        self.connection_panel.cu_interval_spin.setValue(float(acquisition_interval_s))
+        self.connection_panel.cu_enable_checkbox.setChecked(False)
+
+        if auto_connect and port:
+            self.plot_widget.reset_origin()
+            source = DirectRS485DataSource(
+                port=port,
+                baud_rate=int(baud_rate),
+                event_queue=self._controller.event_queue,
+                enable_cu=False,
+                acquisition_interval_s=float(acquisition_interval_s),
+                listener_id=str(listener_id),
+                talker_id=self._config.serial.talker_id,
+                direction_offset_deg=self._controller.app_state.direction_offset_deg,
+                calm_threshold_mps=self._config.acquisition.calm_speed_threshold_mps,
+                on_queue_overflow=self._controller.notify_sample_queue_overflow,
+                serial_factory=serial_factory,
+            )
+            self._controller.connect_source(source)
+
     def _stop_connection(self) -> None:
         self._controller.stop_connection()
 
@@ -960,51 +886,6 @@ class MainWindow(QMainWindow):
                 self._controller.app_state.direction_offset_deg
             )
             self.compass_widget.offset_spin.blockSignals(False)
-
-    def _on_reference_changed(self, ref_val: str) -> None:
-        self._controller.set_direction_reference(DirectionReference(ref_val))
-
-    def _start_measurement(self, ts_s: float, mode_str: str) -> None:
-        try:
-            self._controller.start_measurement(
-                sampling_period_s=ts_s,
-                sampling_mode=SamplingMode(mode_str),
-            )
-            self.lookup_widget.clear()
-        except Exception as exc:
-            QMessageBox.critical(
-                self,
-                "Impossibile avviare la misurazione",
-                str(exc),
-            )
-
-    def _stop_measurement(self) -> None:
-        self._controller.stop_measurement(reason="USER_STOP")
-
-    def _reset_period(self) -> None:
-        counters = self._controller.get_period_counters()
-        if counters.state == SessionState.RECORDING or counters.n_lookup_rows > 0:
-            reply = QMessageBox.question(
-                self,
-                "Conferma Reset Periodo",
-                "Vuoi azzerare la Lookup Table temporanea e le statistiche del periodo corrente?\n"
-                "(Tutti i dati del periodo sono in RAM e verranno cancellati.)",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            )
-            if reply != QMessageBox.StandardButton.Yes:
-                return
-
-        self._controller.reset_measurement_period()
-        self.lookup_widget.clear()
-
-    def _send_diagnostic_cmd(self, cmd: str) -> None:
-        if not self._controller.send_diagnostic_command(cmd):
-            QMessageBox.information(
-                self,
-                "Comando diagnostico non inviato",
-                "Verificare che la sorgente Arduino sia connessa e che non sia in corso un periodo di misura.",
-            )
 
     # ------------------------------------------------------------------
     # Periodic GUI refresh (runs strictly on Qt main thread; zero layout/QSS churn)
@@ -1019,20 +900,15 @@ class MainWindow(QMainWindow):
 
         state = self._controller.app_state
         conn_state = state.connection_state
-        pm = self._controller.period_manager
         revs = self._controller.get_revisions()
-        basis = self.statistics_panel.selected_basis()
 
-        is_idle_disconnected = (
-            conn_state == ConnectionState.DISCONNECTED and not pm.is_recording
-        )
+        is_idle_disconnected = conn_state == ConnectionState.DISCONNECTED
         time_bucket = 0 if is_idle_disconnected else int(time.monotonic())
 
         if (
             not force
             and revs == self._last_ui_revisions
             and time_bucket == self._last_ui_time_bucket
-            and basis == self._last_ui_basis
         ):
             self.gui_skipped_ticks += 1
             return
@@ -1040,11 +916,9 @@ class MainWindow(QMainWindow):
         prev_revs = self._last_ui_revisions
         self._last_ui_revisions = revs
         self._last_ui_time_bucket = time_bucket
-        self._last_ui_basis = basis
         self.gui_rendered_ticks += 1
 
         diag = self._controller.get_diagnostics()
-        counters = self._controller.get_period_counters()
         last_sample = state.last_sample
         last_valid = state.last_valid_sample
 
@@ -1059,8 +933,8 @@ class MainWindow(QMainWindow):
         # 2. Live Plot (revision-gated + peak-preserving downsampling)
         self.plot_widget.update_from_buffer(self._controller.live_buffer, force=force)
 
-        # 3. Compass (lock offset controls while measurement period is active)
-        self.compass_widget.set_controls_locked(counters.state == SessionState.RECORDING)
+        # 3. Compass (always unlocked in live CU monitoring; graphical damping optional)
+        self.compass_widget.set_controls_locked(False)
         self.compass_widget.update_state(
             conn_state=conn_state,
             last_sample=last_sample,
@@ -1074,68 +948,22 @@ class MainWindow(QMainWindow):
             conn_state, last_sample, last_valid, diag.is_stale, diag.last_valid_age_s
         )
 
-        # 5. Measurement panel (internally state-key guarded)
-        self.measurement_panel.update_state(
-            counters=counters,
-            source_operational=self._controller.is_connected_and_operational(),
-            effective_rate_hz=diag.effective_rate_hz,
-        )
-
-        # 6. Temporary Lookup Table (ONLY when visible/active tab AND lut_rev/period changed)
-        lut_changed = force or prev_revs is None or (
-            revs.lut_rev != self._last_lut_rev
-            or revs.period_rev != prev_revs.period_rev
-        )
-        if lut_changed and self._is_lower_panel_active(self.lookup_widget):
-            self._last_lut_rev = revs.lut_rev
-            self.lookup_widget.update_rows(
-                pm.get_lut_rows(),
-                total_rows=counters.n_lookup_rows,
-                capacity=counters.lut_capacity,
+        # 5. Collapsible Serial Diagnostics (updated when visible; Zero-Work when collapsed)
+        if self._diagnostics_visible:
+            now_mono = time.monotonic()
+            conn_changed = force or prev_revs is None or (
+                revs.connection_rev != prev_revs.connection_rev
             )
-
-        # 7. Statistics (decoupled cadence: max 2 Hz in steady flow, instant on period/tab change)
-        now_mono = time.monotonic()
-        period_changed = force or prev_revs is None or (revs.period_rev != prev_revs.period_rev)
-        stats_changed = period_changed or (revs.stats_rev != self._last_stats_rev)
-        if stats_changed and self._is_lower_panel_active(self.statistics_panel):
-            if force or period_changed or (now_mono - self._last_stats_update_mono) >= 0.5:
-                self._last_stats_rev = revs.stats_rev
-                self._last_stats_update_mono = now_mono
-                stats = self._controller.get_period_statistics(basis=basis)
-                self.statistics_panel.update_statistics(stats)
-
-        # 8. Diagnostics (decoupled cadence: max 1 Hz in nominal flow, instant on conn/period/tab change)
-        conn_or_period_changed = force or prev_revs is None or (
-            revs.connection_rev != prev_revs.connection_rev
-            or revs.period_rev != prev_revs.period_rev
-        )
-        diag_changed = conn_or_period_changed or (revs.diagnostics_rev != self._last_diag_rev)
-        if diag_changed and self._is_lower_panel_active(self.diagnostics_panel):
-            if conn_or_period_changed or (now_mono - self._last_diag_update_mono) >= 1.0:
+            diag_changed = conn_changed or (revs.diagnostics_rev != self._last_diag_rev)
+            if diag_changed and (conn_changed or (now_mono - self._last_diag_update_mono) >= 1.0):
                 self._last_diag_rev = revs.diagnostics_rev
                 self._last_diag_update_mono = now_mono
-                allow_arduino_cmds = (
-                    self._controller.is_connected_and_operational()
-                    and counters.state != SessionState.RECORDING
-                    and state.source_type == DataSourceType.HARDWARE
-                )
-                self.diagnostics_panel.update_diagnostics(
-                    diag, allow_arduino_commands=allow_arduino_cmds
-                )
+                self.diagnostics_panel.update_diagnostics(diag)
 
-        # 9. Status Bar permanent labels
-        src_txt = (
-            "DIRECT RS485"
-            if state.source_type == DataSourceType.DIRECT_RS485
-            else "ARDUINO (legacy)"
-        )
-        src_full = f"Sorgente: {src_txt} ({conn_state.value})"
+        # 6. Status Bar permanent label
+        src_full = f"Sorgente: DIRECT RS485 ({conn_state.value})"
         if self.status_source_lbl.text() != src_full:
             self.status_source_lbl.setText(src_full)
-        sess_full = f"Periodo: {counters.state.value}"
-        if self.status_session_lbl.text() != sess_full:
-            self.status_session_lbl.setText(sess_full)
 
     @staticmethod
     def _set_label_if_changed(lbl: QLabel, text: str, style: Optional[str] = None) -> None:
@@ -1152,22 +980,9 @@ class MainWindow(QMainWindow):
         is_stale: bool,
         last_valid_age_s: Optional[float],
     ) -> None:
-        kpi_pt = self._responsive.current_tokens.kpi_value_font_pt
         if conn_state in (ConnectionState.DISCONNECTED, ConnectionState.ERROR) or last_sample is None:
             self._set_label_if_changed(self.kpi_speed[1], "--.- m/s")
             self._set_label_if_changed(self.kpi_dir[1], "---°")
-            status_lbl = "ERRORE" if conn_state == ConnectionState.ERROR else "DISCONNESSO"
-            status_col = COLORS["err_red"] if conn_state == ConnectionState.ERROR else COLORS["text_secondary"]
-            self._set_label_if_changed(
-                self.kpi_status[1],
-                status_lbl,
-                f"font-size: {kpi_pt}pt; font-weight: 700; color: {status_col};",
-            )
-            self._set_label_if_changed(
-                self.kpi_checksum[1],
-                "—",
-                f"font-size: {kpi_pt}pt; font-weight: 700; color: {COLORS['text_secondary']};",
-            )
             return
 
         if is_stale or not last_sample.is_valid:
@@ -1178,47 +993,14 @@ class MainWindow(QMainWindow):
             )
             self._set_label_if_changed(self.kpi_speed[1], f"—{age_txt}")
             self._set_label_if_changed(self.kpi_dir[1], "—")
-            status_txt = (
-                "STALE"
-                if is_stale
-                else f"{last_sample.sensor_status} ({last_sample.quality_code.value})"
-            )
-            self._set_label_if_changed(
-                self.kpi_status[1],
-                status_txt,
-                f"font-size: {kpi_pt}pt; font-weight: 700; color: {COLORS['err_red']};",
-            )
-        else:
-            self._set_label_if_changed(self.kpi_speed[1], f"{last_sample.wind_speed_mps:.1f} m/s")
-            if last_sample.quality_code == QualityCode.CALM:
-                dir_txt = f"CALMA (grezza {last_sample.wind_dir_raw_deg}°)"
-            else:
-                dir_txt = f"{last_sample.wind_dir_corrected_deg:.1f}° (grezza {last_sample.wind_dir_raw_deg}°)"
-            self._set_label_if_changed(self.kpi_dir[1], dir_txt)
-            self._set_label_if_changed(
-                self.kpi_status[1],
-                f"{last_sample.sensor_status} ({last_sample.quality_code.value})",
-                f"font-size: {kpi_pt}pt; font-weight: 700; color: {COLORS['ok_green']};",
-            )
+            return
 
-        if last_sample.checksum_ok is True:
-            self._set_label_if_changed(
-                self.kpi_checksum[1],
-                "OK (1)",
-                f"font-size: {kpi_pt}pt; font-weight: 700; color: {COLORS['ok_green']};",
-            )
-        elif last_sample.checksum_ok is False:
-            self._set_label_if_changed(
-                self.kpi_checksum[1],
-                "ERRORE (0)",
-                f"font-size: {kpi_pt}pt; font-weight: 700; color: {COLORS['err_red']};",
-            )
+        self._set_label_if_changed(self.kpi_speed[1], f"{last_sample.wind_speed_mps:.1f} m/s")
+        if last_sample.quality_code == QualityCode.CALM:
+            dir_txt = f"CALMA (grezza {last_sample.wind_dir_raw_deg}°)"
         else:
-            self._set_label_if_changed(
-                self.kpi_checksum[1],
-                "N/V (—)",
-                f"font-size: {kpi_pt}pt; font-weight: 700; color: {COLORS['warn_amber']};",
-            )
+            dir_txt = f"{last_sample.wind_dir_corrected_deg:.1f}° (grezza {last_sample.wind_dir_raw_deg}°)"
+        self._set_label_if_changed(self.kpi_dir[1], dir_txt)
 
     # ------------------------------------------------------------------
     # Thread-safe callbacks & lifecycle
@@ -1238,19 +1020,6 @@ class MainWindow(QMainWindow):
         QMessageBox.warning(self, title, message)
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
-        if self._controller.period_manager.is_recording:
-            reply = QMessageBox.question(
-                self,
-                "Chiusura con misurazione attiva",
-                "È in corso un periodo di misurazione temporaneo in RAM. "
-                "Chiudendo l'applicazione i dati temporanei verranno rilasciati. Continuare?",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            )
-            if reply != QMessageBox.StandardButton.Yes:
-                event.ignore()
-                return
-
         self.save_gui_preferences()
         self._ui_timer.stop()
         self._controller.shutdown()

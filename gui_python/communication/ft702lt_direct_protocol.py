@@ -1,6 +1,6 @@
 """FT702LT direct RS485 protocol: NMEA 0183 MWV, Continuous Update (CUE/CUD), and bounded framing.
 
-Separated cleanly from the Arduino-PC 5-column CSV stream parser (`serial_protocol.py`),
+Native FT702LT RS485 frame parser supporting NMEA `$WIMWV` and Polar WVP formats,
 while reusing its XOR checksum primitives and FT702LT Polar WVP frame parser.
 
 Reference documentation:
@@ -65,9 +65,22 @@ class ParsedWvpFrame:
     diagnostic_error: Optional[str]
 
 
+def validate_ft702lt_id(id_str: str, *, allow_wildcard: bool = False) -> str:
+    """Validate a 2-character FT702LT Listener/Talker ID (strict ASCII alphanumeric, or '//' if allowed)."""
+    if not isinstance(id_str, str) or len(id_str) != 2:
+        raise ValueError("L'identificativo FT702LT deve essere composto da esattamente 2 caratteri ASCII (es. '01' o 'WI')")
+    if id_str == "//":
+        if not allow_wildcard:
+            raise ValueError("L'identificativo wildcard '//' non è consentito durante l'operatività normale")
+        return id_str
+    if not all(c.isascii() and c.isalnum() for c in id_str):
+        raise ValueError(f"Identificativo FT702LT non valido: {id_str!r} (ammessi solo 2 caratteri ASCII alfanumerici)")
+    return id_str
+
+
 def parse_ft702lt_wvp_frame(
     frame: str,
-    expected_talker_id: str = "WI",
+    expected_talker_id: Optional[str] = "WI",
     max_len: int = 64,
 ) -> ParsedWvpFrame:
     """Strictly parse and validate a raw FT702LT Polar response frame ($WI,WVP=020.0,045,0*73)."""
@@ -100,9 +113,9 @@ def parse_ft702lt_wvp_frame(
         return ParsedWvpFrame(False, None, None, "", True, "FORMAT_ERROR")
 
     talker, rest = payload.split(",", 1)
-    if len(talker) != 2:
+    if len(talker) != 2 or not all(c.isascii() and c.isalnum() for c in talker):
         return ParsedWvpFrame(False, None, None, "", True, "FORMAT_ERROR")
-    if talker != expected_talker_id:
+    if expected_talker_id is not None and talker != expected_talker_id:
         return ParsedWvpFrame(False, None, None, "", True, "TALKER_ID_ERROR")
 
     if not rest.startswith("WVP="):
@@ -187,10 +200,7 @@ def build_ft702lt_cue_command(
     allow_wildcard_listener: bool = False,
 ) -> str:
     """Build FT702LT Continuous Update Enable command: ``$aa,CUEsssss*xx\\r\\n``."""
-    if not isinstance(listener_id, str) or len(listener_id) != 2:
-        raise ValueError("listener_id must be exactly 2 ASCII characters (e.g. '01')")
-    if listener_id == "//" and not allow_wildcard_listener:
-        raise ValueError("Wildcard listener ID '//' is forbidden during normal operation")
+    validate_ft702lt_id(listener_id, allow_wildcard=allow_wildcard_listener)
     steps = interval_seconds_to_cu_steps(interval_s)
     payload = f"{listener_id},CUE{steps:05d}"
     cs = format_xor_checksum(payload) if use_real_checksum else "//"
@@ -208,10 +218,7 @@ def build_ft702lt_cud_command(
     Note: Per FT702LT manual A4206-4-EN, once CU is active the sensor acts as talker-only
     and ignores CUD unless sent within the first 4 seconds after sensor power-up.
     """
-    if not isinstance(listener_id, str) or len(listener_id) != 2:
-        raise ValueError("listener_id must be exactly 2 ASCII characters (e.g. '01')")
-    if listener_id == "//" and not allow_wildcard_listener:
-        raise ValueError("Wildcard listener ID '//' is forbidden unless explicitly allowed")
+    validate_ft702lt_id(listener_id, allow_wildcard=allow_wildcard_listener)
     payload = f"{listener_id},CUD"
     cs = format_xor_checksum(payload) if use_real_checksum else "//"
     return f"${payload}*{cs}\r\n"

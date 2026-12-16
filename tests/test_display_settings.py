@@ -26,7 +26,7 @@ from PySide6.QtCore import QPoint, QRect, Qt
 from PySide6.QtWidgets import QApplication, QDialog, QWidget
 
 from gui_python.core.config import AppConfig
-from gui_python.core.models import ConnectionState, SamplingMode
+from gui_python.core.models import ConnectionState
 from gui_python.core.preferences import GuiPreferences
 from gui_python.gui.design_system import (
     RESOLUTION_PRESETS,
@@ -467,11 +467,8 @@ def test_manual_and_auto_layout_profiles_fallback_and_single_instance(qapp, tmp_
     try:
         initial_ids = {
             "conn": id(win.connection_panel),
-            "meas": id(win.measurement_panel),
             "plot": id(win.plot_widget),
             "comp": id(win.compass_widget),
-            "lut": id(win.lookup_widget),
-            "stats": id(win.statistics_panel),
             "diag": id(win.diagnostics_panel),
             "ctrl": id(win.controller),
         }
@@ -510,7 +507,7 @@ def test_manual_and_auto_layout_profiles_fallback_and_single_instance(qapp, tmp_
             assert res.applied_profile == prof
             assert win.current_layout_profile == prof
             tok = get_design_tokens(prof)
-            assert win.lookup_widget.table.verticalHeader().defaultSectionSize() == tok.table_row_height
+            assert win.compass_scroll.minimumWidth() == tok.compass_panel_min_width
 
         # PROFILE-07: Incompatible manual ULTRA on small 1280x720 viewport triggers SAFE FALLBACK (no overlap!)
         small_screen = _MockQScreen("MOCK-HD", 1280, 720, 1280, 720, dpr=1.0, dpi=96.0)
@@ -528,9 +525,8 @@ def test_manual_and_auto_layout_profiles_fallback_and_single_instance(qapp, tmp_
         assert res_fb.profile_fallback is True
         assert res_fb.applied_profile != LayoutProfile.ULTRA
         assert "fallback sicuro" in res_fb.notice_message.lower()
-        lower_c = win.lower_splitter if win.lower_splitter.isVisible() else win.tabs
         _assert_no_overlap(
-            [win.connection_panel, win.plot_widget, win.compass_scroll, win.measurement_panel, lower_c],
+            [win.connection_panel, win.plot_widget, win.compass_scroll, win.diagnostics_panel],
             win,
         )
 
@@ -549,13 +545,10 @@ def test_manual_and_auto_layout_profiles_fallback_and_single_instance(qapp, tmp_
         assert res_auto.profile_fallback is False
         assert win.current_layout_profile == LayoutProfile.FULL_HD
 
-        # PROFILE-09: Exact single-instance preservation of all 7 widgets & controller
+        # PROFILE-09: Exact single-instance preservation of all active CU monitoring widgets & controller
         assert id(win.connection_panel) == initial_ids["conn"]
-        assert id(win.measurement_panel) == initial_ids["meas"]
         assert id(win.plot_widget) == initial_ids["plot"]
         assert id(win.compass_widget) == initial_ids["comp"]
-        assert id(win.lookup_widget) == initial_ids["lut"]
-        assert id(win.statistics_panel) == initial_ids["stats"]
         assert id(win.diagnostics_panel) == initial_ids["diag"]
         assert id(win.controller) == initial_ids["ctrl"]
     finally:
@@ -684,9 +677,7 @@ def test_display_changes_during_live_acquisition_and_100_change_memory_stress(
             time.sleep(0.02)
         assert win.controller.app_state.connection_state == ConnectionState.LIVE
 
-        win._start_measurement(0.2, SamplingMode.SNAPSHOT.value)
-
-        # PERF-01, PERF-02, PERF-03: Change resolution, profile, and window mode WHILE recording!
+        # PERF-01, PERF-02, PERF-03: Change resolution, profile, and window mode WHILE streaming live!
         live_sequence = [
             DisplaySettingsSnapshot("1280x720", WindowMode.WINDOWED, ProfileSelectionMode.AUTO),
             DisplaySettingsSnapshot("1920x1080", WindowMode.WINDOWED, ProfileSelectionMode.MANUAL, LayoutProfile.FULL_HD),
@@ -709,18 +700,14 @@ def test_display_changes_during_live_acquisition_and_100_change_memory_stress(
         assert win.plot_widget.manual_max_speed_mps == pytest.approx(25.0)
         assert win.controller.app_state.connection_state == ConnectionState.LIVE
 
-        win._stop_measurement()
-        qapp.processEvents()
         win._stop_connection()
         qapp.processEvents()
 
-        # PERF-04: Zero sample/LUT gaps in RAM
-        lut_rows = win.controller.period_manager.get_lut_rows()
-        lut_indices = [r.sample_index for r in lut_rows]
-        counters = win.controller.get_period_counters()
-        assert len(lut_indices) >= 3
-        assert counters.n_raw_samples >= 5
-        assert lut_indices == list(range(lut_indices[0], lut_indices[0] + len(lut_indices)))
+        # PERF-04: Zero sample drops in live monitoring buffer
+        diag = win.controller.get_diagnostics()
+        assert diag.dropped_samples == 0
+        assert diag.valid_responses >= 5
+        assert len(win.controller.live_buffer) >= 5
 
         # PERF-05 & PERF-06 & PERF-07 & PERF-08: 100 consecutive config changes stress
         # Warm up all lower modes once so lazy Qt QSplitterHandle creation stabilizes

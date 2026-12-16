@@ -21,8 +21,6 @@ from gui_python.core.models import (
     ConnectionState,
     DataSourceType,
     QualityCode,
-    SamplingMode,
-    SessionState,
     WindSample,
 )
 from gui_python.core.preferences import GuiPreferences
@@ -57,8 +55,6 @@ def _make_sample(
     return WindSample(
         sequence_id=seq,
         connection_id="test-gui",
-        arduino_ms=int(t_s * 1000),
-        arduino_unwrapped_ms=int(t_s * 1000),
         received_monotonic_ns=origin_ns + int(round(t_s * 1_000_000_000)),
         received_timestamp_utc="2026-12-02T15:00:00.000Z",
         wind_speed_mps=speed,
@@ -137,32 +133,31 @@ def test_gui_layout_resolutions_no_overlaps_and_no_clipped_buttons(
         win.flush_responsive_layout()
         qapp.processEvents()
 
-        # Active lower container depends on responsive profile (tabs vs lower_splitter)
-        lower_container = win.lower_splitter if win.lower_splitter.isVisible() else win.tabs
-
-        # All primary panels visible with positive dimensions
+        # Primary CU monitoring panels visible by default; diagnostics hidden until toggled
+        assert win.diagnostics_panel.isVisible() is False
         for panel in (
             win.connection_panel,
             win.plot_widget,
             win.compass_widget,
-            win.measurement_panel,
-            lower_container,
         ):
             assert panel.isVisible()
             assert panel.width() > 0 and panel.height() > 0
 
-        # No overlap between top-level connection panel, upper plot/compass, and lower area
+        # No overlap in default collapsed state
         _assert_no_overlap(
-            [win.connection_panel, win.plot_widget, win.compass_scroll, win.measurement_panel, lower_container],
+            [win.connection_panel, win.plot_widget, win.compass_scroll],
             win,
         )
-        if win.lower_splitter.isVisible():
-            visible_lower_panes = [
-                w for w in (win.lookup_widget, win.statistics_panel, win.diagnostics_panel, win.tabs)
-                if w.isVisible() and w.parent() is win.lower_splitter
-            ]
-            assert len(visible_lower_panes) >= 2
-            _assert_no_overlap(visible_lower_panes, win)
+
+        # Toggle diagnostics ON and verify zero overlap when expanded as well
+        win.set_diagnostics_visible(True)
+        qapp.processEvents()
+        assert win.diagnostics_panel.isVisible()
+        assert win.diagnostics_panel.width() > 0 and win.diagnostics_panel.height() > 0
+        _assert_no_overlap(
+            [win.connection_panel, win.plot_widget, win.compass_scroll, win.diagnostics_panel],
+            win,
+        )
 
         # No overlap among ConnectionPanel primary controls
         _assert_no_overlap(
@@ -174,19 +169,6 @@ def test_gui_layout_resolutions_no_overlaps_and_no_clipped_buttons(
                 win.connection_panel.stop_btn,
             ],
             win.connection_panel,
-        )
-
-        # No overlap among MeasurementPanel controls
-        _assert_no_overlap(
-            [
-                win.measurement_panel.ts_preset_combo,
-                win.measurement_panel.ts_spin,
-                win.measurement_panel.mode_combo,
-                win.measurement_panel.start_btn,
-                win.measurement_panel.stop_btn,
-                win.measurement_panel.reset_btn,
-            ],
-            win.measurement_panel,
         )
 
         # No overlap between plot toolbar controls and plotting canvas
@@ -207,9 +189,6 @@ def test_gui_layout_resolutions_no_overlaps_and_no_clipped_buttons(
             win.connection_panel.refresh_btn,
             win.connection_panel.connect_btn,
             win.connection_panel.stop_btn,
-            win.measurement_panel.start_btn,
-            win.measurement_panel.stop_btn,
-            win.measurement_panel.reset_btn,
             win.plot_widget.live_btn,
         ):
             text_w = btn.fontMetrics().horizontalAdvance(btn.text())
@@ -373,8 +352,8 @@ def test_gui_speed_scale_manual_auto_hysteresis_and_out_of_scale(qapp):
         plot.close()
 
 
-def test_gui_scale_change_does_not_affect_lut_or_stats(qapp, tmp_path: Path):
-    """Covers GUI-SCALE-08 & GUI-REGRESSION-03."""
+def test_gui_scale_change_does_not_affect_acquired_data(qapp, tmp_path: Path):
+    """Covers GUI-SCALE-08 & GUI-REGRESSION-03: visual Y-scale never alters Ring Buffer values."""
     win = _create_window(qapp, tmp_path)
     try:
         win.controller.connect_source(
@@ -391,30 +370,22 @@ def test_gui_scale_change_does_not_affect_lut_or_stats(qapp, tmp_path: Path):
         # Deliberately set manual scale BELOW constant 8.5 m/s (to 5.0 m/s!)
         win.plot_widget.set_autoscale_y(False)
         win.plot_widget.set_max_speed(5.0)
-        win._start_measurement(0.2, SamplingMode.SNAPSHOT.value)
 
         deadline = time.monotonic() + 3.0
-        while time.monotonic() < deadline and win.controller.get_period_counters().n_lookup_rows < 3:
+        while time.monotonic() < deadline and len(win.controller.live_buffer) < 8:
             qapp.processEvents()
             win._refresh_ui()
             time.sleep(0.03)
 
-        # Change scale mid-period from 5 -> 30 -> 10 m/s
+        # Change scale live from 5 -> 30 -> 10 m/s
         win.plot_widget.set_max_speed(30.0)
         win.plot_widget.set_max_speed(10.0)
-        win._refresh_ui()
+        win._refresh_ui(force=True)
 
-        counters = win.controller.stop_measurement(reason="USER_STOP")
-        assert counters.n_lookup_rows >= 3
-        stats = win.controller.get_period_statistics()
-        assert stats.speed_mean_mps == pytest.approx(8.5, abs=0.05)
-
-        rows = win.controller.period_manager.get_lut_rows()
-        assert len(rows) >= 3
-        # Every valid LUT row speed is exact 8.5 m/s despite manual 5 m/s display scale
-        for r in rows:
-            if r.is_valid:
-                assert float(r.wind_speed_mps) == pytest.approx(8.5)
+        data = win.controller.live_buffer.get_plot_data(window_s=60.0)
+        assert data.speed_mps.size >= 8
+        assert float(data.speed_mps[-1]) == pytest.approx(8.5)
+        assert "8.5 m/s" in win.kpi_speed[1].text()
     finally:
         _close_window(qapp, win)
 
@@ -547,9 +518,10 @@ def test_app_startup_hardware_disconnected_and_no_fallback(qapp, tmp_path: Path,
         assert win.connection_panel.selected_source_type == DataSourceType.DIRECT_RS485
         assert win.controller.app_state.source_type == DataSourceType.DIRECT_RS485
         assert win.controller.app_state.connection_state == ConnectionState.DISCONNECTED
-        assert win.controller.period_manager.state == SessionState.IDLE
         assert not hasattr(win.connection_panel, "sim_banner")
-        assert win.measurement_panel.start_btn.isEnabled() is False
+        assert not hasattr(win, "measurement_panel")
+        assert not hasattr(win, "lookup_widget")
+        assert not hasattr(win, "statistics_panel")
 
         # No COM port opened, no synthetic data, no fake 0.0 m/s
         time.sleep(0.25)
@@ -559,8 +531,6 @@ def test_app_startup_hardware_disconnected_and_no_fallback(qapp, tmp_path: Path,
         assert win.kpi_speed[1].text() == "--.- m/s"
         assert win.kpi_dir[1].text() == "---°"
         assert "N/D" in win.connection_panel.rate_label.text()
-        assert win.lookup_widget.model.rowCount() == 0
-        assert win.statistics_panel.lbl_mean_spd.text() == "N/D"
 
         # Hardware error (non-existent COM99) stays in ERROR with zero fallback
         win._connect_direct_rs485("COM99_NONEXISTENT", 19200, False, 0.2)
@@ -593,7 +563,6 @@ def test_app_preferences_persistence_and_corrupt_recovery(qapp, tmp_path: Path):
     try:
         assert win2.connection_panel.selected_source_type == DataSourceType.DIRECT_RS485
         assert win2.controller.app_state.connection_state == ConnectionState.DISCONNECTED
-        assert win2.controller.period_manager.state == SessionState.IDLE
         assert win2.plot_widget.window_s == 120
         assert win2.plot_widget.manual_max_speed_mps == pytest.approx(30.0)
         assert win2.plot_widget.autoscale_y is False

@@ -1,7 +1,7 @@
 """Direct USB-RS485 (DSD TECH) PySerial DataSource for FT Technologies FT702LT.
 
 Replicates functionally the direct RS485 Continuous Update / NMEA MWV acquisition
-without Arduino, without LabVIEW runtime, and without TCP/IP bridges, feeding
+Direct USB-RS485 (DSD TECH) acquisition directly from FT702LT into PySerial, feeding
 directly into the existing V1.2.1 DAQ Core (`AcquisitionController` -> SQLite).
 """
 
@@ -54,7 +54,7 @@ class DirectRS485DataSource(DataSource):
 
     Guarantees:
     - Never runs on the GUI thread.
-    - Never simulates Arduino timestamps (`arduino_ms = None`, `arduino_unwrapped_ms = None`).
+    - Uses monotonic PC timestamps (`time.monotonic_ns()` / UTC ISO-8601).
     - Never modifies sensor baud rate or persistent settings automatically.
     - Never falls back to simulated data on port errors or timeouts.
     - Enforces bounded RX framing buffer and bounded output queue.
@@ -429,8 +429,6 @@ class DirectRS485DataSource(DataSource):
                         timeout_sample = build_validated_sample(
                             sequence_id=self._seq_id,
                             connection_id=self._connection_id,
-                            arduino_ms=None,
-                            arduino_unwrapped_ms=None,
                             received_monotonic_ns=now_ns,
                             received_timestamp_utc=rx_utc,
                             wind_speed_mps=None,
@@ -444,7 +442,6 @@ class DirectRS485DataSource(DataSource):
                             SampleEvent(
                                 sample=timeout_sample,
                                 raw_line="",
-                                arduino_reset_detected=False,
                             )
                         )
                     continue
@@ -482,8 +479,6 @@ class DirectRS485DataSource(DataSource):
                     sample = build_validated_sample(
                         sequence_id=self._seq_id,
                         connection_id=self._connection_id,
-                        arduino_ms=None,
-                        arduino_unwrapped_ms=None,
                         received_monotonic_ns=rx_ns,
                         received_timestamp_utc=rx_utc,
                         wind_speed_mps=parsed.wind_speed_mps,
@@ -499,7 +494,6 @@ class DirectRS485DataSource(DataSource):
                         SampleEvent(
                             sample=sample,
                             raw_line=parsed.raw_frame,
-                            arduino_reset_detected=False,
                         )
                     )
         finally:

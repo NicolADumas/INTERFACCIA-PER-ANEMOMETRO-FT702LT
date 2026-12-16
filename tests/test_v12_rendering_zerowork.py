@@ -16,12 +16,10 @@ from gui_python.core.config import AppConfig
 from gui_python.core.models import (
     ConnectionState,
     DataSourceType,
-    LookupRow,
     QualityCode,
     WindSample,
 )
 from gui_python.gui.main_window import MainWindow
-from gui_python.gui.widgets.lookup_table import LookupTableModel
 from gui_python.gui.widgets.wind_compass import CompassDialCanvas, WindCompassWidget
 from gui_python.gui.widgets.wind_speed_plot import WindSpeedPlotWidget
 from tests.helpers.mock_rs485 import make_mock_direct_rs485_source
@@ -39,8 +37,6 @@ def _sample(seq: int, speed: float, direction: int, mono_ns: int) -> WindSample:
     return WindSample(
         sequence_id=seq,
         connection_id="SIM_R",
-        arduino_ms=seq * 200,
-        arduino_unwrapped_ms=seq * 200,
         received_monotonic_ns=mono_ns,
         received_timestamp_utc="2026-12-02T12:00:00.000Z",
         wind_speed_mps=speed,
@@ -50,35 +46,6 @@ def _sample(seq: int, speed: float, direction: int, mono_ns: int) -> WindSample:
         checksum_ok=True,
         is_valid=True,
         quality_code=QualityCode.VALID,
-        source=DataSourceType.DIRECT_RS485,
-    )
-
-
-def _lut(idx: int) -> LookupRow:
-    return LookupRow(
-        session_id="S_RENDER",
-        sample_index=idx,
-        t_s=float(idx),
-        timestamp_utc=f"2026-12-02T12:00:{idx % 60:02d}.000Z",
-        window_start_s=float(idx - 1),
-        window_end_s=float(idx),
-        arduino_ms=idx * 1000,
-        received_timestamp_utc=f"2026-12-02T12:00:{idx % 60:02d}.000Z",
-        sample_age_ms=10.0,
-        wind_speed_mps=5.0 + (idx % 3),
-        wind_dir_raw_deg=90.0,
-        wind_dir_corrected_deg=90.0,
-        sensor_status="00",
-        checksum_ok=True,
-        is_valid=True,
-        quality_code=QualityCode.VALID,
-        n_received=5,
-        n_valid=5,
-        n_invalid=0,
-        speed_min_mps=5.0,
-        speed_max_mps=7.0,
-        speed_std_mps=0.5,
-        direction_resultant=1.0,
         source=DataSourceType.DIRECT_RS485,
     )
 
@@ -157,33 +124,6 @@ def test_p05_compass_widget_zero_work_guard(qapp: QApplication) -> None:
     w.close()
 
 
-def test_p05_lookup_table_incremental_sync_no_full_reset(qapp: QApplication) -> None:
-    """RENDER-11..13: LookupTableModel.sync_live_rows appends incrementally without modelReset."""
-    model = LookupTableModel()
-    resets = []
-    inserts = []
-    model.modelReset.connect(lambda: resets.append(1))
-    model.rowsInserted.connect(lambda _p, first, last: inserts.append((first, last)))
-
-    rows = [_lut(1), _lut(2)]
-    model.sync_live_rows(rows)
-    assert model.rowCount() == 2
-
-    resets.clear()
-    inserts.clear()
-
-    # Append 3 new rows incrementally
-    rows.extend([_lut(3), _lut(4), _lut(5)])
-    changed = model.sync_live_rows(rows)
-    assert changed is True
-    assert model.rowCount() == 5
-    assert len(resets) == 0
-    assert inserts == [(2, 4)]
-
-    # Identical list -> Zero-Work no-op
-    assert model.sync_live_rows(rows) is False
-
-
 def test_p06_mainwindow_idle_zero_work_and_minimized_suspension(qapp: QApplication, tmp_path: Path) -> None:
     """ZERO-01..12: MainWindow skips idle ticks, suspends rendering when minimized, and resyncs on restore."""
     cfg = AppConfig()
@@ -226,44 +166,5 @@ def test_p06_mainwindow_idle_zero_work_and_minimized_suspension(qapp: QApplicati
         win._render_suspended_minimized = False
         win._refresh_ui(force=True)
         assert win.gui_rendered_ticks == rendered_before_min + 1
-    finally:
-        win.close()
-
-
-def test_p06_hidden_tab_suspension_and_immediate_resync(qapp: QApplication, tmp_path: Path) -> None:
-    """ZERO-07/08 & RENDER-17: Hidden lower tabs skip updates until user activates them."""
-    cfg = AppConfig()
-    win = MainWindow(
-        cfg,
-        preferences_path=tmp_path / "prefs_tab.json",
-    )
-    try:
-        win._ui_timer.stop()
-        # Force TABS_ALL mode (compact size 1000x700) so LUT/Stats/Diag live inside self.tabs
-        win.resize(1000, 700)
-        win.flush_responsive_layout(use_hysteresis=False)
-
-        lut_idx = win.tabs.indexOf(win.lookup_widget)
-        diag_idx = win.tabs.indexOf(win.diagnostics_panel)
-        assert lut_idx >= 0 and diag_idx >= 0
-
-        # Activate LUT tab -> Diagnostics tab is hidden
-        win.tabs.setCurrentIndex(lut_idx)
-        diag_renders_before = win.diagnostics_panel.rendered_updates
-
-        win.controller.connect_source(
-            make_mock_direct_rs485_source(win.controller.event_queue, port="COM_TAB", rate_hz=15.0)
-        )
-        time.sleep(0.35)
-        win._refresh_ui()
-        win._refresh_ui()
-
-        # Hidden Diagnostics panel MUST NOT have been re-rendered
-        assert win.diagnostics_panel.rendered_updates == diag_renders_before
-
-        # Switch to Diagnostics tab -> immediate synchronization!
-        win.tabs.setCurrentIndex(diag_idx)
-        qapp.processEvents()
-        assert win.diagnostics_panel.rendered_updates > diag_renders_before
     finally:
         win.close()

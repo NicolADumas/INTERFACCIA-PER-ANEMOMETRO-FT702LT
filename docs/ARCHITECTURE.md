@@ -1,32 +1,25 @@
-# Architettura Software — FT702LT Wind DAQ (V1.3.1)
+# Architettura Software — FT702LT V1.4 (*Real-Time Wind Monitoring*)
 
 ## 1. Principi Architetturali
 
-FT702LT Wind DAQ V1.3.1 è un'applicazione desktop **single-hardware-source**, **event-driven**, **thread-safe** e **100% RAM-only**, composta da **40 moduli Python** (`11.175` LOC, `0` cicli di importazione), **3 thread runtime** e **1 coda limitata**.
+**FT702LT V1.4 — *Real-Time Wind Monitoring*** è un'applicazione desktop Python dedicata esclusivamente al **monitoraggio continuo in tempo reale in modalità Continuous Update (`CU`)** su collegamento diretto **FT702LT → DSD TECH USB-RS485 → PySerial** (**32 file Python** in `gui_python/`, di cui **25 moduli operativi**, `9.577` LOC, `55` classi, `384` funzioni/metodi, **`0` cicli di importazione**).
 
-Non esistono database, moduli di esportazione, né generatori di simulazione nel codice applicativo `gui_python/`.
+Non esistono firmware o codice Arduino, ambiente QUERY, Mode Selector, catalogo comandi, database SQLite, esportazioni CSV/Excel, campagne multi-segmento, simulatori runtime, periodi di misurazione separati, Lookup Table o statistiche cumulative (vedi [audit/FINAL_REPOSITORY_CLEANUP.md](audit/FINAL_REPOSITORY_CLEANUP.md), [audit/FINAL_CU_ONLY_SIMPLIFICATION.md](audit/FINAL_CU_ONLY_SIMPLIFICATION.md) e [archive/HISTORICAL_RELEASES.md](archive/HISTORICAL_RELEASES.md)). Le sole preferenze grafiche risiedono in `config/gui_preferences.json`; i mock sono confinati esclusivamente in `tests/` e `benchmarks/`.
 
 ```mermaid
-flowchart LR
-    subgraph HW["Acquisizione Hardware (Worker Thread)"]
-        FT["FT702LT (24V DC)"] --> DSD["DSD TECH USB-RS485"]
-        DSD --> SRC["DirectRS485DataSource\n(PySerial + Framing + Parser)"]
+flowchart TB
+    START["main.py\n(QApplication + High-DPI + Theme/QSS)\nAvvio diretto — zero Mode Selector"] --> SETUP["GuidedSensorSetupDialog (Compatto CU-Only)\nCOM (auto / hot-plug / manuale), Baud, Listener ID, Intervallo CU\nFT702LTCUSetupVerifier: Passivo → SV? → CUD 4 s / CUE\nContinua abilitato solo dopo verifica reale → chiude COM setup"]
+
+    subgraph SHARED["Livello Protocollo, Seriale e Design System"]
+        PROTO["ft702lt_direct_protocol\n(Framing 512 B, XOR, $WIMWV / $WI,WVP=, CUE/CUD)"]
+        PORT["PortManager\n(PySerial + Registry Windows SERIALCOMM)"]
+        DS["Design System V1.1 + Responsive + Theme/QSS + Preferences"]
     end
 
-    subgraph Core["DAQ Core (Controller Thread)"]
-        SRC -->|"queue.Queue(2048)"| CTRL["AcquisitionController"]
-        CTRL --> STATE["ApplicationState"]
-        CTRL --> BUF["AcquisitionBuffer\n(NumPy Ring Buffer 12.000)"]
-        CTRL --> PM["MeasurementPeriodManager\n(FIFO 2.000 + O(1) Stats)"]
-    end
+    SETUP -->|"Unico handle COM rilasciato\nprima dell'avvio live"| CU["MainWindow (CU — 3 Thread)\nDirectRS485DataSource → Queue(2048) →\nAcquisitionController → RingBuffer(12000)\nGrafico Unificato + Bussola + Diagnostica Collassabile"]
 
-    subgraph GUI["Interfaccia Desktop (Qt Main Thread)"]
-        BUF -->|"Zero-Work rev"| PLOT["WindSpeedPlotWidget"]
-        STATE -->|"Zero-Work rev"| COMP["WindCompassWidget"]
-        PM -->|"Sync incrementale"| LUT["LookupTableWidget"]
-        PM --> STATS["StatisticsPanel"]
-        CTRL --> DIAG["DiagnosticsPanel\n(12 parametri essenziali)"]
-    end
+    SETUP -.-> SHARED
+    CU -.-> SHARED
 ```
 
 ---
@@ -35,23 +28,49 @@ flowchart LR
 
 | Package | File operativi | Responsabilità |
 |---|---:|---|
-| `core/` | 6 | Modelli immutabili (`models.py`), `AppConfig` (`config.py`), 4 eventi tipizzati (`events.py`), `Clock` monotono/UTC (`clock.py`), stato thread-safe (`application_state.py`), preferenze grafiche (`preferences.py`). |
-| `communication/` | 6 | Contratto `DataSource`, protocollo autonomo `$WIMWV`/`$WVWVP`/`CUE`/`CUD` + framing (`ft702lt_direct_protocol.py`), worker `DirectRS485DataSource`, `PortManager` (+ `serial_worker.py` e `serial_protocol.py` legacy temporanei fino a `FA05`). |
-| `analysis/` | 3 | Validazione fisica, offset e calma (`data_validation.py`), statistiche circolari/vettoriali (`circular_statistics.py`), statistiche batch + `OnlineWindStatistics` `O(1)` (`wind_statistics.py`). |
-| `acquisition/` | 5 | Ring buffer NumPy `O(1)` (`acquisition_buffer.py`), scheduler senza deriva (`sampling_scheduler.py`), registratore `SNAPSHOT`/`INTERVAL_MEAN` (`period_lookup_recorder.py`), gestore periodo RAM-only (`measurement_period.py`), orchestratore (`acquisition_controller.py`). |
-| `gui/` | 12 | `DesignTokens`/`ScreenMetrics` (`design_system.py`), cache QSS (`theme.py`), `ResponsiveLayoutController`, `MainWindow`, 7 pannelli widget + `DisplaySettingsDialog`. |
-| `main.py` | 1 | Entry point CLI (`--config`, `--log-level`), logging console-only. |
+| `core/` | 6 | Modelli immutabili (`models.py`), `AppConfig` (`config.py`), eventi tipizzati (`events.py`), `Clock` monotono/UTC (`clock.py`), stato thread-safe (`application_state.py`), preferenze grafiche (`preferences.py`). |
+| `communication/` | 5 | Protocollo NMEA `$WIMWV` / Polar `$WI,WVP=` / `CUE`/`CUD` + framing `512 B` (`ft702lt_direct_protocol.py`), verificatore setup CU-only (`cu_setup_verifier.py`), worker CU `DirectRS485DataSource` (`direct_rs485_source.py`), `PortManager` con fallback Registro Windows (`port_manager.py`), `DataSource` (`data_source.py`). |
+| `analysis/` | 1 | Validazione fisica, correzione offset geografico e soglia di calma `0.0 m/s` (`data_validation.py`). |
+| `acquisition/` | 2 | Unico Ring Buffer NumPy `O(1)` (`12.000` campioni, `acquisition_buffer.py`) e orchestratore live `AcquisitionController` (`acquisition_controller.py`). |
+| `gui/` | 10 | `GuidedSensorSetupDialog` (`sensor_setup_dialog.py`), `MainWindow` (`main_window.py`), Design System V1.1 (`design_system.py`, `responsive_controller.py`, `theme.py`) e **5 widget** in `gui/widgets/` (`ConnectionPanel`, `WindSpeedPlotWidget`, `WindCompassWidget`, `DiagnosticsPanel`, `DisplaySettingsDialog`). |
+| `main.py` | 1 | Entry point diretto CU-only (`GuidedSensorSetupDialog` obbligatorio → `MainWindow`; opzioni `--config`, `--log-level`). |
 
 ---
 
-## 3. Concorrenza e Ownership
+## 3. Layout Rifinito della Finestra CU (`MainWindow`)
 
-1. **Thread Sorgente (`DirectRS485Source-*`):** possiede esclusivamente l'handle `serial.Serial` e il buffer di framing RX (`4.096` byte). Emette eventi immutabili in `_event_queue` con `put_nowait()`.
-2. **Thread Dispatcher (`AcquisitionControllerLoop`):** unico consumatore della coda eventi; aggiorna stato, ring buffer, `MeasurementPeriodManager` e contatori diagnostici; esegue `tick()` dello scheduler per emettere righe `MISSING` anche in assenza di nuovi campioni.
-3. **Thread GUI (`MainThread` Qt):** legge esclusivamente snapshot thread-safe su timer adattivo con **Zero-Work guard** (salta i widget con revisione invariata e sospende il rendering quando la finestra è minimizzata o una scheda è nascosta).
+*(Dettaglio completo in [audit/CU_WINDOW_GUI_REFINEMENT.md](audit/CU_WINDOW_GUI_REFINEMENT.md).)*
+
+```text
+┌─────────────────────────────────────────────────────────────────────────┐
+│ ConnectionPanel (COM, Baud, CU, Connetti, [Mostra diagnostica], ⚙)      │
+├───────────────────────────────────────────┬─────────────────────────────┤
+│   WindSpeedPlotWidget (Grafico Unificato) │  WindCompassWidget (4 aree) │
+│   • Y sx (ciano): Velocità [m/s]          │  Quadrante QPixmap / Valore │
+│   • Y dx (arancione): Direzione [0–360°]  │  Offset Nord [°]            │
+│   • Asse X condiviso t ≥ 0 s              │  Rif: Nord geografico ver.  │
+│                                           │  Smorzamento lancetta       │
+├───────────────────────────────────────────┴─────────────────────────────┤
+│ KPI Essenziali: [ Velocità istantanea ] | [ Direzione geografica ]      │
+├─────────────────────────────────────────────────────────────────────────┤
+│ [Collassabile — nascosta di default] DiagnosticsPanel (12 campi + RAM)  │
+└─────────────────────────────────────────────────────────────────────────┘
+```
+
+Quando la diagnostica è nascosta (stato iniziale), grafico unificato e bussola occupano il **100% dell'altezza utile**; quando viene richiamata tramite toggle, `v_splitter` espande `DiagnosticsPanel` nello stesso ambiente (`72/28` in `COMPACT`/`STANDARD`, `76/24` in `FULL_HD`/`EXTENDED`/`ULTRA`) senza sovrapposizioni.
 
 ---
 
-## 4. Isolamento Legacy Arduino (`FA05 PENDING HARDWARE`)
+## 4. Concorrenza, Ownership e Risorse Condivise
 
-Il canale primario Direct USB-RS485 (`ft702lt_direct_protocol.py` + `direct_rs485_source.py`) ha **zero dipendenze** da `serial_protocol.py`, `serial_worker.py` e `firmware/ft702lt_uno/`. I file legacy restano temporaneamente selezionabili fino al completamento della validazione fisica sul sensore reale FT702LT con DSD TECH USB-RS485.
+- **Setup iniziale (`GuidedSensorSetupDialog`):** `1` thread GUI + `1` worker temporaneo (`FT702LTCUSetupWorker`) che rilascia obbligatoriamente l'handle seriale prima del passaggio a `MainWindow`.
+- **Monitoraggio CU (`MainWindow`, `3` thread — vedi valutazione `2` vs `3` thread in [audit/MULTITHREADING_EVALUATION.md](audit/MULTITHREADING_EVALUATION.md)):**
+  1. `DirectRS485Worker`: unico proprietario dell'handle `serial.Serial` e del framing buffer (`512 B`).
+  2. `AcquisitionControllerLoop`: consumatore unico di `_event_queue` (`maxsize=2048`), aggiorna `ApplicationState`, `AcquisitionBuffer` e diagnostica.
+  3. `MainThread` (Qt): rendering Zero-Work su `QTimer` (`66 ms`, `15 Hz`) basato su `RevisionSnapshot` (`4` contatori), più filtro vettoriale circolare $O(1)$ (`CircularDirectionFilter`, $\tau_{\text{signal}} = 800\text{ ms}$, coerenza $R$) aggiornato solo sui nuovi campioni validi e timer dedicato `16 ms` (`Qt.PreciseTimer`, `~60 FPS`) sulla sola lancetta ($\tau_{\text{graphical}} = 250\text{ ms}$, cap `240°/s`), con geometria readout bloccata anti-thrashing e Zero-Work completo in calma continua ([audit/COMPASS_RENDERING_OPTIMIZATION.md](audit/COMPASS_RENDERING_OPTIMIZATION.md)).
+
+---
+
+## 5. Architettura Hardware Unica (Arduino Completamente Rimosso)
+
+Il canale **Direct USB-RS485 (`DSD TECH`)** è l'unica sorgente hardware dell'applicazione (`ft702lt_direct_protocol.py`, `cu_setup_verifier.py`, `direct_rs485_source.py`). Tutto il codice e il firmware Arduino legacy (`firmware/ft702lt_uno/`, `serial_protocol.py`, `serial_worker.py`, `ArduinoMillisUnwrapper`, `DataSourceType.HARDWARE`) è stato rimosso definitivamente nel cleanup finale V1.4 ([audit/FINAL_REPOSITORY_CLEANUP.md](audit/FINAL_REPOSITORY_CLEANUP.md)) ed è preservato nello storico Git (`v1.3.1-pre-v1.4-baseline`, `0c7e30f`).

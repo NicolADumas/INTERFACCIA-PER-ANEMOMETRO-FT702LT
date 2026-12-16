@@ -1,57 +1,58 @@
-# Guida all'Interfaccia Utente — FT702LT Wind DAQ (V1.3.1)
+# Guida all'Interfaccia Utente — FT702LT V1.4 (*Real-Time Wind Monitoring*)
 
-## 1. Avvio Senza Sensore
+## 0. Avvio Diretto: Setup Sensore FT702LT (Continuous Update)
 
-L'applicazione si avvia regolarmente anche senza alcun anemometro o porta COM collegata:
-- Stato: **`DISCONNESSO`**.
-- Velocità istantanea: `--.- m/s`; Direzione istantanea: `---°`; Frequenza reale: `N/D`.
-- Grafici vuoti con asse temporale `0–60 s` (mai tempi negativi).
-- Bussola senza ago attivo; Lookup Table vuota; Statistiche `N/D`.
-- Pulsante **Inizia misurazione** disabilitato finché la connessione non diventa operativa.
+All'avvio (`.\run_windows.bat` oppure `python -m gui_python.main`) l'applicazione apre **direttamente** la finestra compatta **Setup Sensore FT702LT — Continuous Update** (`GuidedSensorSetupDialog`), senza alcun selettore intermedio:
 
----
-
-## 2. Barra di Connessione Hardware
-
-1. **Interfaccia:** selezionata di default su **`Direct USB-RS485 (DSD TECH)`** (è presente temporaneamente anche l'opzione `Arduino Uno R3 (legacy)` fino al completamento della validazione fisica `FA05`).
-2. **Porta COM e Aggiorna porte:** elenca le porte seriali disponibili sul PC.
-3. **Parametri Direct RS485:**
-   - **Baud RS485:** `19200` (predefinito) oppure `9600`.
-   - **Attiva CU:** deselezionato = ascolto passivo (nessun comando inviato); selezionato = invia `$01,CUE...` alla connessione.
-   - **Intervallo acquisizione [s]:** periodo di trasmissione del sensore in multipli di `0,2 s` (`0,2 s` = `5,0 Hz` nominali), distinto dal periodo `Ts` della Lookup Table.
-4. **Connetti / Disconnetti:** apre o chiude in sicurezza la porta COM. In caso di disconnessione accidentale è possibile ricollegare manualmente dopo aver ripristinato il cavo.
-5. **Pulsante Impostazioni (`⚙`):** apre la finestra *Impostazioni Visualizzazione* per scegliere risoluzione finestra, modalità (`Finestra`, `Massimizzata`, `Schermo intero` con uscita `ESC`) e profilo responsive (`Automatico` o manuale).
-
----
-
-## 3. Grafici in Tempo Reale
-
-- **Origine temporale `t = 0 s`:** durante i primi `W` secondi il grafico riempie `[0, W]`, poi scorre mantenendo una finestra di larghezza `W` (configurabile: `30 s`, `60 s`, `120 s`, `300 s`, `600 s`).
-- **Scala verticale velocità (`Scala massima [m/s]`):** preset rapidi (`5`..`50 m/s`), valore personalizzato (`0,1–50 m/s`) o **Scala automatica** con margine e isteresi. Il cambio scala è puramente visivo e non altera mai le misure né le statistiche; se il vento supera la scala manuale compare un indicatore non invasivo.
-- **Navigazione manuale e `Torna LIVE`:** pan/zoom non consentono mai tempi negativi; il pulsante `Torna LIVE` ripristina lo scorrimento in tempo reale.
+- **Configurazione seriale:**
+  - **Porta COM** con rilevamento automatico (PySerial + Registro Windows `SERIALCOMM`), aggiornamento automatico **hot-plug USB** ogni `1,5 s` e **inserimento manuale** (es. `COM4`).
+  - Pulsante **`Aggiorna porte`**.
+  - **Baud rate** (`19200` predefinito, `9600`, `38400`, `8N1`).
+  - **Listener ID** (`01` predefinito).
+  - **Intervallo CU** (`0,2 s` = `5,0 Hz` nominali).
+- **Connessione sensore:**
+  - **`Apri porta COM`** / **`Chiudi porta COM`**.
+  - **`Avvia verifica`**: esegue automaticamente la verifica CU nel backend:
+    1. **Ascolto passivo prioritario** (`0` byte trasmessi se il sensore trasmette già in CU);
+    2. se la linea è silenziosa, verifica tecnica `SV?` e attivazione `CUE`;
+    3. se nessuna risposta, indica nello **stato dinamico** di accendere/riavviare i `24 V DC` per eseguire la sequenza documentata `CUD` (entro `4 s`) → `SV?` → `CUE` → verifica frame.
+  - **Stato dinamico** e **Log diagnostico** compatto.
+- **Controlli finali:**
+  - **`Annulla`**: interrompe in sicurezza qualsiasi verifica in corso, arresta il worker e rilascia la porta COM.
+  - **`Continua`**: **abilitato esclusivamente** dopo verifica positiva della comunicazione CU; chiude l'handle temporaneo del setup e apre la finestra principale di monitoraggio live.
 
 ---
 
-## 4. Bussola Direzionale
+## 1. Finestra Principale — Monitoraggio Vento in Tempo Reale (`MainWindow`)
+
+### 1.1 Barra di Connessione Hardware
+
+1. **Interfaccia:** sorgente hardware unica **`Direct USB-RS485 (DSD TECH)`**.
+2. **Porta COM e Aggiorna porte:** elenca le porte seriali disponibili.
+3. **Parametri Direct RS485:** `Baud RS485` (`19200` / `9600` / `38400`), `Attiva CU` (ascolto passivo se deselezionato; invio `CUE` se selezionato) e `Intervallo acquisizione [s]`.
+4. **Connetti / Disconnetti:** gestisce la connessione seriale; in caso di disconnessione i valori mostrano `--.- m/s`, `---°`, `N/D` senza generare dati artificiali.
+5. **Mostra diagnostica / Nascondi diagnostica:** pulsante toggle nella riga stato che espande o richiude nella stessa finestra il pannello di diagnostica seriale (nascosto di default per dare massimo spazio a grafico e bussola).
+6. **Impostazioni (`⚙`):** apre *Impostazioni Visualizzazione* (risoluzione finestra, modalità `Finestra`/`Massimizzata`/`Schermo intero` con uscita `ESC`, profilo responsive `Automatico` o manuale).
+
+### 1.2 Grafico Unificato in Tempo Reale (Velocità + Direzione)
+
+Velocità e direzione sono sovrapposte in un **unico grafico temporale** con doppio asse Y e asse X condiviso (`t ≥ 0 s`):
+- **Curva principale (ciano, asse Y sinistro):** velocità del vento in `m/s` con `Scala massima [m/s]` configurabile (`5–50 m/s`, personalizzato `0,1–50 m/s` o **Scala automatica** con margine e isteresi).
+- **Curva sovrapposta (arancione, asse Y destro `0–360°`):** direzione geografica del vento con interruzione automatica (`NaN`) al passaggio `359° ↔ 0°`.
+- **Finestra temporale e `Torna a Live`:** `30 s`, `60 s`, `120 s`, `300 s`, `600 s`; pan/zoom non consentono mai tempi negativi.
+
+### 1.3 Bussola Direzionale (Nord Geografico Verificato)
 
 Organizzata in 4 aree verticali prive di sovrapposizioni:
 1. **Intestazione:** titolo e badge stato misura (`LIVE`, `CALMA`, `STALE`, `TIMEOUT`, `DISCONNESSO`).
-2. **Quadrante circolare:** punti cardinali `N, E, S, O`, tacche graduate e ago direzionale (nascosto in stato disconnesso, errore o calma).
-3. **Lettura numerica:** direzione corretta in gradi, settore cardinale e direzione grezza.
-4. **Configurazione:** **Offset [°]** (`0–359,9°`) e **Riferimento** (`Relativo al sensore` / `Nord reale`).
+2. **Quadrante circolare (`QPixmap` cache):** punti cardinali `N, E, S, O`, tacche graduate e lancetta (nascosta in `CALMA` a `0,0 m/s`, errore o disconnessione).
+3. **Lettura numerica:** direzione geografica corretta, settore cardinale e direzione grezza (sempre in tempo reale, mai filtrata).
+4. **Configurazione:**
+   - **Offset Nord [°]** (`0–359,9°`): correzione software `(grezza + offset) mod 360°`, coerente tra bussola, KPI numerico e curva arancione.
+   - **Riferimento fisso:** **`Nord geografico verificato`**.
+   - **Smorzamento grafico lancetta** (opzionale): smorzamento circolare puramente visivo sulla sola lancetta lungo il percorso angolare minimo (`359°↔0°`, `350°↔10°`).
 
----
+### 1.4 KPI Essenziali e Diagnostica Seriale Collassabile
 
-## 5. Controllo Periodo di Misurazione, Lookup Table e Statistiche
-
-- **Periodo di campionamento `Ts`:** selezionabile da `0,2 s` a `3600 s`.
-- **Modalità:** `SNAPSHOT (ultimo campione)` oppure `MEDIA INTERVALLO`.
-- **Inizia misurazione / Termina misurazione / Reset periodo:** avvia, conclude o azzera il periodo temporaneo in RAM. Se la connessione cade durante una misura, il periodo passa a **`INTERROTTO`** ma le righe già acquisite restano consultabili in RAM.
-- **Lookup Table:** visualizza fino alle ultime **2.000 righe** FIFO (con indicatore delle righe totali generate e di quelle eventualmente sostituite).
-- **Statistiche:** mostra velocità media/min/max/dev. std, direzione media circolare, risultante `R`, deviazione circolare e media vettoriale; il selettore in alto consente di scegliere la base di calcolo (`Campioni grezzi validi` vs `Righe Lookup Table`).
-
----
-
-## 6. Diagnostica Essenziale
-
-Mostra i 12 indicatori essenziali di comunicazione seriale (`Stato connessione`, `Porta COM`, `Baud rate`, `Frequenza reale / nominale`, `Campioni ricevuti`, `Validi`, `Invalidi`, `Errori checksum`, `Timeout`, `Campioni persi`, `Ultimo frame ricevuto`, `Ultimo errore`) e una traccia compatta in RAM degli ultimi `150` eventi seriali con pulsante `Pulisci eventi`.
+- **KPI sempre visibili:** **Velocità istantanea** e **Direzione geografica (corretta / grezza)**.
+- **Diagnostica collassabile (nascosta di default, richiamabile via `Mostra diagnostica`):** mostra i 12 indicatori essenziali di comunicazione (`Stato connessione`, `Porta COM`, `Baud rate`, `Frequenza reale / nominale`, `Campioni ricevuti`, `Validi`, `Invalidi`, `Errori checksum`, `Timeout`, `Campioni persi`, `Ultimo frame ricevuto`, `Ultimo errore`) e la traccia compatta in RAM degli ultimi `150` eventi seriali con `Pulisci eventi`.

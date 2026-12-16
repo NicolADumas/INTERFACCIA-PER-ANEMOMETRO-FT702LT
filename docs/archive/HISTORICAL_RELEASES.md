@@ -1,29 +1,25 @@
 # Archivio Storico delle Versioni Precedenti (`docs/archive/`)
 
-Questa cartella distingue chiaramente lo storico dello sviluppo dalla documentazione corrente della versione **V1.3.1** presente in `docs/` e `docs/audit/`.
+Questa cartella funge da indice compatto per distinguere la documentazione corrente della versione **V1.4 CU-Only** (`docs/` e `docs/audit/`) dalle versioni precedenti preservate integralmente nello storico Git.
 
 ---
 
-## Baseline Storica Completa Preservata in Git
+## Baseline Storiche Preservate in Git
 
-Tutti i documenti, i report dettagliati, gli audit preliminari e i benchmark delle fasi industriali precedenti (SQLite/WAL, esportazioni CSV/Excel/JSON, campagne multi-segmento, auto-reconnect, simulatore runtime e audit V1.3 Phase A) sono preservati integralmente e recuperabili in qualsiasi momento tramite il tag Git annotato:
+Tutte le componenti rimosse durante la semplificazione universitaria (firmware Arduino C++, `serial_protocol.py`, `serial_worker.py`, DAQ statistico/Lookup Table, SQLite/WAL, esportazioni CSV/Excel/JSON, campagne multi-segmento, simulatore runtime, benchmark e audit superati) sono recuperabili in qualsiasi momento tramite i due tag Git annotati:
 
-- **Tag:** `v1.2.1-pre-v1.3-baseline`
-- **Commit:** `eacc2c9` (branch `main`)
+| Tag Git | Commit | Contenuto Preservato |
+|---|---|---|
+| **`v1.2.1-pre-v1.3-baseline`** | `eacc2c9` | Versione industriale completa: Arduino + Direct RS485, SQLite/WAL, export, campagne, simulatore runtime, 15 audit V1.3 Phase A (`docs/v1.3_audit/`). |
+| **`v1.3.1-pre-v1.4-baseline`** | `0c7e30f` | Versione RAM-only pre-V1.4: firmware `firmware/ft702lt_uno/` (`1.277` LOC C++), `serial_worker.py`, `serial_protocol.py`, DAQ statistico, Lookup Table, benchmark/audit V1.3.1. |
 
-### Come consultare i documenti storici senza sporcare il workspace V1.3.1
+### Comandi di consultazione (senza modificare il workspace V1.4)
 
 ```powershell
-# Elencare tutti i vecchi documenti presenti nella baseline pre-riduzione
-git ls-tree -r --name-only v1.2.1-pre-v1.3-baseline docs/
+# Elencare file storici nella baseline V1.3.1 (es. firmware Arduino o DAQ statistico)
+git ls-tree -r --name-only v1.3.1-pre-v1.4-baseline firmware/
 
-# Leggere un documento storico specifico (es. audit V1.3 Phase A o report V1.2)
+# Leggere un documento o modulo storico specifico
 git show v1.2.1-pre-v1.3-baseline:docs/v1.3_audit/AUDIT_MASTER_REPORT.md
-git show v1.2.1-pre-v1.3-baseline:docs/v1.2/V1.2_FINAL_REPORT.md
+git show v1.3.1-pre-v1.4-baseline:gui_python/communication/serial_worker.py
 ```
-
-### Fasi Archiviate nel Tag `v1.2.1-pre-v1.3-baseline`
-- **V1.0:** implementazione iniziale Arduino Uno R3 + MAX485 + GUI desktop + SQLite/Export.
-- **V1.1 (A/B/C):** GUI Refinement, Responsive Desktop Architecture (5 profili) e Display Settings.
-- **V1.2 / V1.2.1:** Long-Running DAQ Hardening, Zero-Work rendering, ring buffer `O(1)`, test di fault injection e campagne multi-segmento.
-- **Direct USB-RS485 + V1.3 Phase A Audit:** integrazione DSD TECH USB-RS485 e 15 rapporti di audit pre-semplificazione (`docs/v1.3_audit/`).

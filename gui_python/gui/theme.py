@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from gui_python.core.models import ConnectionState, SessionState
+from gui_python.core.models import ConnectionState
 from gui_python.gui.design_system import (
     DesignTokens,
     LayoutProfile,
@@ -30,19 +30,11 @@ COLORS = {
 CONNECTION_STATE_LABELS_IT: dict[ConnectionState, tuple[str, str]] = {
     ConnectionState.DISCONNECTED: ("DISCONNESSO", COLORS["muted"]),
     ConnectionState.CONNECTING: ("IN CONNESSIONE", COLORS["accent_blue"]),
-    ConnectionState.ARDUINO_CONNECTED: ("ARDUINO CONNESSO", COLORS["accent_cyan"]),
     ConnectionState.WAITING_SENSOR: ("ATTESA SENSORE", COLORS["warn_amber"]),
     ConnectionState.LIVE: ("LIVE", COLORS["ok_green"]),
     ConnectionState.DEGRADED: ("DEGRADATO", COLORS["warn_amber"]),
     ConnectionState.STOPPING: ("ARRESTO...", COLORS["muted"]),
     ConnectionState.ERROR: ("ERRORE", COLORS["err_red"]),
-}
-
-SESSION_STATE_LABELS_IT: dict[SessionState, tuple[str, str]] = {
-    SessionState.IDLE: ("INATTIVO", COLORS["muted"]),
-    SessionState.RECORDING: ("IN CORSO", COLORS["ok_green"]),
-    SessionState.COMPLETED: ("COMPLETATO", COLORS["accent_blue"]),
-    SessionState.INTERRUPTED: ("INTERROTTO", COLORS["warn_amber"]),
 }
 
 

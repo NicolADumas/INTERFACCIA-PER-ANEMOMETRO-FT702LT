@@ -19,8 +19,6 @@ def _make_sample(seq: int, speed: float, direction: int, mono_ns: int) -> WindSa
     return WindSample(
         sequence_id=seq,
         connection_id="SIM_BUF",
-        arduino_ms=None,
-        arduino_unwrapped_ms=None,
         received_monotonic_ns=mono_ns,
         received_timestamp_utc="2026-12-02T12:00:00.000Z",
         wind_speed_mps=speed,

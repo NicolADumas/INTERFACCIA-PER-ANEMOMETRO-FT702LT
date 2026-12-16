@@ -6,7 +6,6 @@ import time
 
 from gui_python.acquisition.acquisition_controller import AcquisitionController
 from gui_python.core.config import AppConfig
-from gui_python.core.models import SamplingMode
 from tests.helpers.mock_rs485 import make_mock_direct_rs485_source
 
 
@@ -35,20 +34,13 @@ def test_p10_accelerated_high_rate_stress_and_ram_reconciliation() -> None:
             profile="RANDOM",
         )
         ctrl.connect_source(src)
-        time.sleep(0.15)
-        ctrl.start_measurement(
-            sampling_period_s=0.2,
-            sampling_mode=SamplingMode.INTERVAL_MEAN,
-        )
         time.sleep(0.8)
-        counters = ctrl.stop_measurement()
         ctrl.stop_connection()
 
         diag = ctrl.get_diagnostics()
         assert diag.total_queries >= 40
         assert diag.dropped_samples == 0
         assert diag.valid_responses + diag.invalid_responses == diag.total_queries
-        assert counters.n_lookup_rows >= 2
-        assert len(ctrl.period_manager.get_lut_rows()) == counters.n_lookup_rows
+        assert len(ctrl.live_buffer) >= 40
     finally:
         ctrl.shutdown()

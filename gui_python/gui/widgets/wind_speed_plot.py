@@ -1,4 +1,4 @@
-"""Real-time PyQtGraph wind speed plot with t>=0 time axis and configurable Y speed scale."""
+"""Real-time unified PyQtGraph wind plot: speed [m/s] (left Y) + direction [deg] (right Y, orange)."""
 
 from __future__ import annotations
 
@@ -45,6 +45,9 @@ SPEED_SCALE_PRESETS_MPS: tuple[tuple[str, float], ...] = (
     ("Personalizzato", -1.0),
 )
 
+SPEED_CURVE_COLOR = COLORS["accent_cyan"]  # #38BDF8
+DIRECTION_CURVE_COLOR = "#FB923C"          # Bright scientific orange
+
 AUTO_SCALE_MIN_YMAX_MPS = 5.0
 AUTO_SCALE_HEADROOM_FACTOR = 1.10  # +10% headroom
 AUTO_SCALE_SHRINK_RATIO = 0.78     # hysteresis shrink threshold
@@ -52,18 +55,16 @@ AUTO_SCALE_SHRINK_HOLD_TICKS = 15  # ~1 s at 15 Hz before shrinking down
 
 
 class WindSpeedPlotWidget(QGroupBox):
-    """Live wind speed plot (m/s vs s) + optional direction plot (0-360 deg).
+    """Unified live wind plot overlaying Speed [m/s] (left Y) and Direction [°] (right Y, orange).
 
-    Guarantees (GUI-R02 & GUI-R03):
-    - X-axis always starts at t >= 0.0 s (never displays negative time).
+    Guarantees:
+    - Shared X time axis always starts at t >= 0.0 s (never displays negative time).
       In LIVE mode: x_min = max(0.0, t_now - W), x_max = max(W, t_now), padding=0.
-    - ViewBox limits enforce xMin=0.0 and yMin=0.0 across zoom, pan, and auto-range.
-    - Configurable Y-axis maximum speed scale (presets 5..50 m/s + custom 0.1..50 m/s,
-      default 20.0 m/s) with immediate visual update and zero impact on recorded data.
-    - Optional automatic Y-scale with +10% headroom, positive floor, and hysteresis;
-      disabling auto-scale restores the last manual max speed.
-    - Non-invasive out-of-scale indicator when valid speed exceeds manual scale.
-    - Breaks curves cleanly on invalid/timeout samples (NaN points, connect='finite').
+    - Left Y-axis: Wind speed [m/s] (primary cyan curve), manual presets 5..50 m/s,
+      custom spinbox 0.1..50 m/s, or automatic Y-scale with +10% headroom & hysteresis.
+    - Right Y-axis: Wind direction [°] fixed 0–360° (orange curve, linked secondary ViewBox)
+      with wrap-safe NaN breaks across 359° <-> 0° so no artificial vertical lines appear.
+    - Purely visual controls: never alters acquired samples, rate, or filtering.
     """
 
     preferences_changed = Signal()
@@ -73,7 +74,7 @@ class WindSpeedPlotWidget(QGroupBox):
         default_window_s: int = 60,
         default_max_speed_mps: float = DEFAULT_MANUAL_MAX_SPEED_MPS,
         default_autoscale_y: bool = False,
-        default_show_direction: bool = False,
+        default_show_direction: bool = True,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__("Andamento Temporale del Vento", parent)
@@ -96,13 +97,13 @@ class WindSpeedPlotWidget(QGroupBox):
         self._applied_y_max: Optional[float] = None
         self.rendered_updates: int = 0
         self.skipped_updates: int = 0
+        # Unified graph always displays both speed and direction
+        _ = default_show_direction
 
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.setMinimumSize(460, 210)
+        self.setMinimumSize(460, 220)
         self._build_ui()
 
-        # Apply initial configuration cleanly
-        self.set_show_direction_plot(default_show_direction)
         self.set_autoscale_y(self._autoscale_y)
         self._apply_initial_ranges()
 
@@ -148,21 +149,26 @@ class WindSpeedPlotWidget(QGroupBox):
 
     @property
     def show_direction_plot(self) -> bool:
-        return bool(self.show_dir_cb.isChecked())
+        """Direction is always overlaid on the unified plot (kept for GuiPreferences compatibility)."""
+        return True
+
+    def set_show_direction_plot(self, show: bool) -> None:
+        """Kept for backward compatibility; unified plot always displays both curves."""
+        _ = show
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 6)
         layout.setSpacing(4)
 
-        # Compact single-row toolbar so plotting area keeps maximum vertical height at 720p/150% DPI
+        # Compact single-row toolbar so unified plotting area maximizes usable space
         self._toolbar_layout = QHBoxLayout()
         bar = self._toolbar_layout
-        bar.setSpacing(4)
+        bar.setSpacing(6)
 
         bar.addWidget(QLabel("Finestra:"))
         self.window_combo = QComboBox()
-        self.window_combo.setMinimumWidth(60)
+        self.window_combo.setMinimumWidth(62)
         for w in TIME_WINDOWS_S:
             self.window_combo.addItem(f"{w} s", w)
         idx = self.window_combo.findData(self._window_s)
@@ -173,7 +179,7 @@ class WindSpeedPlotWidget(QGroupBox):
 
         bar.addWidget(QLabel("Scala massima [m/s]:"))
         self.scale_preset_combo = QComboBox()
-        self.scale_preset_combo.setMinimumWidth(76)
+        self.scale_preset_combo.setMinimumWidth(78)
         for text, val in SPEED_SCALE_PRESETS_MPS:
             self.scale_preset_combo.addItem(text, val)
         self.scale_preset_combo.currentIndexChanged.connect(self._on_scale_preset_changed)
@@ -184,7 +190,7 @@ class WindSpeedPlotWidget(QGroupBox):
         self.scale_spin.setSingleStep(1.0)
         self.scale_spin.setDecimals(1)
         self.scale_spin.setSuffix(" m/s")
-        self.scale_spin.setMinimumWidth(74)
+        self.scale_spin.setMinimumWidth(76)
         self.scale_spin.setValue(self._manual_max_speed_mps)
         self.scale_spin.valueChanged.connect(self._on_scale_spin_changed)
         bar.addWidget(self.scale_spin)
@@ -193,11 +199,6 @@ class WindSpeedPlotWidget(QGroupBox):
         self.autoscale_cb.setChecked(self._autoscale_y)
         self.autoscale_cb.toggled.connect(self._on_autoscale_toggled)
         bar.addWidget(self.autoscale_cb)
-
-        self.show_dir_cb = QCheckBox("Dir.")
-        self.show_dir_cb.setToolTip("Mostra/nascondi grafico temporale della direzione")
-        self.show_dir_cb.toggled.connect(self._on_toggle_direction_plot)
-        bar.addWidget(self.show_dir_cb)
 
         bar.addStretch(1)
 
@@ -208,7 +209,7 @@ class WindSpeedPlotWidget(QGroupBox):
         bar.addWidget(self.live_btn)
         layout.addLayout(bar)
 
-        # Non-invasive out-of-scale banner (only occupies space when active, never overlaps plot)
+        # Non-invasive out-of-scale banner (occupies space only when active)
         self.out_of_scale_label = QLabel("▲ Velocità superiore alla scala impostata")
         self.out_of_scale_label.setObjectName("WarnBanner")
         self.out_of_scale_label.setVisible(False)
@@ -220,67 +221,84 @@ class WindSpeedPlotWidget(QGroupBox):
 
         pg.setConfigOptions(antialias=True)
 
-        # Primary Wind Speed Plot
+        # Single Unified PlotWidget (Left Y = Speed [m/s], Right Y = Direction [°] 0–360)
         self.speed_plot = pg.PlotWidget()
-        self.speed_plot.setMinimumHeight(110)
+        self.speed_plot.setMinimumHeight(180)
         self.speed_plot.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.speed_plot.setBackground(COLORS["bg_input"])
         self.speed_plot.setTitle(
-            "Velocità del vento [m/s] (tempo acquisizione live)",
-            color=COLORS["text_primary"],
+            f"<span style='color:{COLORS['text_primary']};'>Andamento Vento — </span>"
+            f"<span style='color:{SPEED_CURVE_COLOR}; font-weight:700;'>━ Velocità [m/s] (sx)</span>"
+            f"<span style='color:{COLORS['text_secondary']};'> &nbsp;|&nbsp; </span>"
+            f"<span style='color:{DIRECTION_CURVE_COLOR}; font-weight:700;'>━ Direzione geografica [°] (dx)</span>",
             size="10pt",
         )
-        self.speed_plot.setLabel("left", "Velocità", units="m/s", color=COLORS["text_secondary"])
-        self.speed_plot.setLabel("bottom", "Tempo acquisizione live", units="s", color=COLORS["text_secondary"])
+        self.speed_plot.setLabel("left", "Velocità", units="m/s", color=SPEED_CURVE_COLOR)
+        self.speed_plot.setLabel(
+            "bottom", "Tempo acquisizione live", units="s", color=COLORS["text_secondary"]
+        )
         self.speed_plot.showGrid(x=True, y=True, alpha=0.25)
         self.speed_plot.setMenuEnabled(False)
 
-        vb = self.speed_plot.getViewBox()
+        plot_item = self.speed_plot.getPlotItem()
+        plot_item.getAxis("left").setTextPen(pg.mkPen(SPEED_CURVE_COLOR))
+
+        vb = plot_item.getViewBox()
         vb.enableAutoRange(x=False, y=False)
         vb.setLimits(xMin=0.0, yMin=0.0, yMax=60.0)
         vb.sigRangeChangedManually.connect(self._on_manual_pan_zoom)
 
+        # Primary curve: Wind speed [m/s] (cyan)
         self.speed_curve = self.speed_plot.plot(
             [],
             [],
-            pen=pg.mkPen(color=COLORS["accent_cyan"], width=2),
+            pen=pg.mkPen(color=SPEED_CURVE_COLOR, width=2.2),
             connect="finite",
             antialias=False,
         )
         self.speed_curve.setClipToView(True)
-        layout.addWidget(self.speed_plot, stretch=3)
+        self.speed_curve.setZValue(10)
 
-        # Optional Wind Direction Plot (linked X >= 0, wrap-safe across 359 <-> 0)
-        self.dir_plot = pg.PlotWidget()
-        self.dir_plot.setMinimumHeight(110)
-        self.dir_plot.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.dir_plot.setBackground(COLORS["bg_input"])
-        self.dir_plot.setTitle(
-            "Direzione del vento — provenienza [°]",
-            color=COLORS["text_primary"],
-            size="10pt",
+        # Right Y axis + synchronized ViewBox for Wind Direction [0–360°] (orange)
+        plot_item.showAxis("right")
+        self.right_axis = plot_item.getAxis("right")
+        self.right_axis.setLabel("Direzione", units="°", color=DIRECTION_CURVE_COLOR)
+        self.right_axis.setTextPen(pg.mkPen(DIRECTION_CURVE_COLOR))
+        self.right_axis.setTicks(
+            [[(0, "0°"), (90, "90°"), (180, "180°"), (270, "270°"), (360, "360°")]]
         )
-        self.dir_plot.setLabel("left", "Direzione", units="°", color=COLORS["text_secondary"])
-        self.dir_plot.setLabel("bottom", "Tempo acquisizione live", units="s", color=COLORS["text_secondary"])
-        self.dir_plot.showGrid(x=True, y=True, alpha=0.25)
-        self.dir_plot.setMenuEnabled(False)
 
-        dvb = self.dir_plot.getViewBox()
-        dvb.enableAutoRange(x=False, y=False)
-        dvb.setLimits(xMin=0.0, yMin=0.0, yMax=360.0)
-        self.dir_plot.setYRange(0.0, 360.0, padding=0.0)
-        self.dir_plot.setXLink(self.speed_plot)
-        self.dir_plot.setVisible(False)
+        self.dir_view_box = pg.ViewBox()
+        self.dir_view_box.enableAutoRange(x=False, y=False)
+        self.dir_view_box.setLimits(xMin=0.0, yMin=0.0, yMax=360.0)
+        self.dir_view_box.setYRange(0.0, 360.0, padding=0.0)
+        self.dir_view_box.setMouseEnabled(x=False, y=False)
+        self.dir_view_box.setMenuEnabled(False)
+        plot_item.scene().addItem(self.dir_view_box)
+        self.right_axis.linkToView(self.dir_view_box)
+        self.dir_view_box.setXLink(plot_item)
 
-        self.dir_curve = self.dir_plot.plot(
+        self.dir_curve = pg.PlotDataItem(
             [],
             [],
-            pen=pg.mkPen(color=COLORS["warn_amber"], width=1.8),
+            pen=pg.mkPen(color=DIRECTION_CURVE_COLOR, width=1.8),
             connect="finite",
             antialias=False,
         )
         self.dir_curve.setClipToView(True)
-        layout.addWidget(self.dir_plot, stretch=2)
+        self.dir_curve.setZValue(5)
+        self.dir_view_box.addItem(self.dir_curve)
+
+        vb.sigResized.connect(self._sync_dir_view_geometry)
+        self._sync_dir_view_geometry()
+
+        layout.addWidget(self.speed_plot, stretch=1)
+
+    def _sync_dir_view_geometry(self) -> None:
+        plot_item = self.speed_plot.getPlotItem()
+        vb = plot_item.getViewBox()
+        self.dir_view_box.setGeometry(vb.sceneBoundingRect())
+        self.dir_view_box.linkedViewChanged(vb, self.dir_view_box.XAxis)
 
     # ------------------------------------------------------------------
     # Public configuration API (purely visual; never mutates DAQ data)
@@ -294,11 +312,10 @@ class WindSpeedPlotWidget(QGroupBox):
             lay.setSpacing(max(4, tokens.widget_spacing - 2))
         self._toolbar_layout.setSpacing(tokens.toolbar_spacing)
         self.live_btn.setMinimumHeight(tokens.button_min_height)
-        self.speed_plot.setMinimumHeight(tokens.plot_min_height)
-        self.dir_plot.setMinimumHeight(tokens.dir_plot_min_height)
-        # Re-apply axis ranges so profile change never introduces negative X/Y
+        self.speed_plot.setMinimumHeight(max(180, tokens.plot_min_height))
         if self._live_follow:
             self._apply_live_x_range(self._last_t_now)
+        self._sync_dir_view_geometry()
 
     def set_window_seconds(self, window_s: int) -> bool:
         w = int(window_s)
@@ -316,7 +333,7 @@ class WindSpeedPlotWidget(QGroupBox):
         return True
 
     def set_max_speed(self, max_speed_mps: float) -> bool:
-        """Set manual Y-axis upper bound in [0.1, 50.0] m/s. Rejects invalid values."""
+        """Set manual left Y-axis upper bound in [0.1, 50.0] m/s. Rejects invalid values."""
         if isinstance(max_speed_mps, bool):
             return False
         try:
@@ -349,7 +366,6 @@ class WindSpeedPlotWidget(QGroupBox):
             self.autoscale_cb.setChecked(self._autoscale_y)
             self.autoscale_cb.blockSignals(False)
 
-        # Manual controls remain readable; disabled while auto-scale is active
         self.scale_preset_combo.setEnabled(not self._autoscale_y)
         self.scale_spin.setEnabled(not self._autoscale_y)
 
@@ -361,21 +377,8 @@ class WindSpeedPlotWidget(QGroupBox):
             self._auto_current_ymax = target
             self._apply_y_range(self._auto_current_ymax)
         else:
-            # Restore last manual max speed immediately
             self._apply_y_range(self._manual_max_speed_mps)
             self._update_out_of_scale_indicator(self._last_visible_max_speed)
-        self.preferences_changed.emit()
-
-    def set_show_direction_plot(self, show: bool) -> None:
-        flag = bool(show)
-        self._last_render_key = None
-        if self.show_dir_cb.isChecked() != flag:
-            self.show_dir_cb.blockSignals(True)
-            self.show_dir_cb.setChecked(flag)
-            self.show_dir_cb.blockSignals(False)
-        self.dir_plot.setVisible(flag)
-        if flag:
-            self.dir_plot.setYRange(0.0, 360.0, padding=0.0)
         self.preferences_changed.emit()
 
     def get_x_range(self) -> tuple[float, float]:
@@ -386,8 +389,12 @@ class WindSpeedPlotWidget(QGroupBox):
         _, yr = self.speed_plot.getViewBox().viewRange()
         return float(yr[0]), float(yr[1])
 
+    def get_direction_y_range(self) -> tuple[float, float]:
+        _, yr = self.dir_view_box.viewRange()
+        return float(yr[0]), float(yr[1])
+
     def return_to_live(self) -> None:
-        """Restore live X-axis tracking and active Y-axis scale cleanly."""
+        """Restore live X-axis tracking and active Y-axis scales cleanly."""
         self._live_follow = True
         self._last_render_key = None
         self._applied_x_range = None
@@ -398,9 +405,10 @@ class WindSpeedPlotWidget(QGroupBox):
             self._apply_y_range(self._auto_current_ymax)
         else:
             self._apply_y_range(self._manual_max_speed_mps)
+        self.dir_view_box.setYRange(0.0, 360.0, padding=0.0)
 
     def reset_origin(self) -> None:
-        """Reset plot curves and X-axis back to [0, W] on disconnect/reconnect."""
+        """Reset both curves and X-axis back to [0, W] on disconnect/reconnect."""
         self._last_t_now = 0.0
         self._last_visible_max_speed = None
         self._auto_shrink_counter = 0
@@ -423,7 +431,6 @@ class WindSpeedPlotWidget(QGroupBox):
     # ------------------------------------------------------------------
 
     def update_from_buffer(self, buffer: AcquisitionBuffer, *, force: bool = False) -> bool:
-        dir_visible = self.dir_plot.isVisible()
         render_key = (
             id(buffer),
             buffer.revision,
@@ -431,7 +438,6 @@ class WindSpeedPlotWidget(QGroupBox):
             self._live_follow,
             self._manual_max_speed_mps,
             self._autoscale_y,
-            dir_visible,
             self._max_points,
         )
         if not force and render_key == self._last_render_key:
@@ -441,7 +447,6 @@ class WindSpeedPlotWidget(QGroupBox):
             self.skipped_updates += 1
             return False
 
-        # Fetch full buffer during manual pan/zoom so user can inspect history inside ring buffer
         window = float(self._window_s) if self._live_follow else None
         data: LivePlotData = buffer.get_plot_data(window_s=window, max_points=self._max_points)
 
@@ -462,18 +467,18 @@ class WindSpeedPlotWidget(QGroupBox):
                     self._update_out_of_scale_indicator(None)
             return True
 
+        # Update primary speed curve (cyan, left Y)
         self.speed_curve.setData(data.time_s, data.speed_mps, connect="finite")
 
-        if dir_visible:
-            t_dir, d_dir = AcquisitionBuffer.break_direction_wraps(
-                data.time_s, data.direction_deg
-            )
-            self.dir_curve.setData(t_dir, d_dir, connect="finite")
+        # Update overlaid direction curve (orange, right Y 0–360°, wrap-safe)
+        t_dir, d_dir = AcquisitionBuffer.break_direction_wraps(
+            data.time_s, data.direction_deg
+        )
+        self.dir_curve.setData(t_dir, d_dir, connect="finite")
 
         t_now = max(0.0, float(data.time_s[-1]))
         self._last_t_now = t_now
 
-        # Determine finite valid speeds inside the currently visible X interval
         if self._live_follow:
             x_min = max(0.0, t_now - float(self._window_s))
             x_max = max(float(self._window_s), t_now)
@@ -509,7 +514,7 @@ class WindSpeedPlotWidget(QGroupBox):
             self._apply_y_range(self._auto_current_ymax)
         else:
             self._apply_y_range(self._manual_max_speed_mps)
-        self.dir_plot.setYRange(0.0, 360.0, padding=0.0)
+        self.dir_view_box.setYRange(0.0, 360.0, padding=0.0)
 
     def _apply_live_x_range(self, t_now: float) -> None:
         t_pos = max(0.0, float(t_now))
@@ -517,7 +522,6 @@ class WindSpeedPlotWidget(QGroupBox):
         if t_pos <= w:
             x_min, x_max = 0.0, w
         else:
-            # Quantize right edge to 1.0 s step (exact on integer seconds, 5x fewer AxisItem redraws at 5 Hz)
             step = 1.0 if w >= 30.0 else 0.5
             x_max = math.ceil((t_pos - 1e-6) / step) * step
             x_min = max(0.0, x_max - w)
@@ -558,14 +562,12 @@ class WindSpeedPlotWidget(QGroupBox):
         current = self._auto_current_ymax
 
         if vis_max_speed is not None and vis_max_speed > current * 0.96:
-            # Expand immediately so peaks stay comfortably visible
             self._auto_current_ymax = target
             self._auto_shrink_counter = 0
         elif target > current:
             self._auto_current_ymax = target
             self._auto_shrink_counter = 0
         elif target < current * AUTO_SCALE_SHRINK_RATIO:
-            # Shrink only after sustained drop to avoid rapid visual jitter
             self._auto_shrink_counter += 1
             if self._auto_shrink_counter >= AUTO_SCALE_SHRINK_HOLD_TICKS:
                 self._auto_current_ymax = target
@@ -627,9 +629,6 @@ class WindSpeedPlotWidget(QGroupBox):
     def _on_autoscale_toggled(self, checked: bool) -> None:
         self.set_autoscale_y(checked)
 
-    def _on_toggle_direction_plot(self, checked: bool) -> None:
-        self.set_show_direction_plot(checked)
-
     def _on_manual_pan_zoom(self) -> None:
         if self._programmatic_range_update:
             return
@@ -640,7 +639,6 @@ class WindSpeedPlotWidget(QGroupBox):
         self.live_btn.setStyleSheet(
             f"background-color: {COLORS['warn_amber']}; color: #0B1220; font-weight: 700;"
         )
-        # Enforce xMin >= 0.0 & yMin >= 0.0 defensively even after mouse drag/wheel
         xr, yr = self.speed_plot.getViewBox().viewRange()
         if xr[0] < 0.0 or yr[0] < 0.0:
             self._programmatic_range_update = True

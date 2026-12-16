@@ -16,7 +16,6 @@ from gui_python.core.models import (
 class SampleEvent:
     sample: WindSample
     raw_line: str = ""
-    arduino_reset_detected: bool = False  # Temporary until FA05 physical gate
 
 
 @dataclass(frozen=True)

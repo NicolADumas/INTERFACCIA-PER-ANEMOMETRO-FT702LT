@@ -36,8 +36,6 @@ from gui_python.core.models import (
     ConnectionState,
     DataSourceType,
     QualityCode,
-    SamplingMode,
-    StatisticsSource,
 )
 
 
@@ -327,8 +325,7 @@ def test_rs485_02_03_04_06_08_connect_disconnect_baud_cu_and_passive() -> None:
     assert samples1[0].wind_speed_mps == pytest.approx(20.0)
     assert samples1[0].wind_dir_raw_deg == 45
     assert samples1[0].source == DataSourceType.DIRECT_RS485
-    assert samples1[0].arduino_ms is None
-    assert samples1[0].arduino_unwrapped_ms is None
+    assert not hasattr(samples1[0], "arduino_ms")
 
     # 2) Passive listening at 9600 baud (RS485-08): ZERO bytes transmitted!
     q2: "queue.Queue[object]" = queue.Queue(maxsize=128)
@@ -434,10 +431,9 @@ def test_rs485_15_16_17_18_timeout_identical_samples_timestamps_and_effective_ra
         assert [s.sequence_id for s in valid_buf] == [1, 2, 3, 4, 5, 6]
         assert all(s.wind_speed_mps == pytest.approx(20.0) and s.wind_dir_raw_deg == 45 for s in valid_buf)
 
-        # RS485-17: real PC timestamps, NO simulated Arduino timestamp
+        # RS485-17: real PC timestamps (no legacy Arduino fields)
         for s in valid_buf:
-            assert s.arduino_ms is None
-            assert s.arduino_unwrapped_ms is None
+            assert not hasattr(s, "arduino_ms")
             assert s.received_monotonic_ns > 0
             assert s.received_timestamp_utc.endswith("Z")
             assert s.source == DataSourceType.DIRECT_RS485
@@ -550,18 +546,11 @@ def test_rs485_25_28_ram_only_prolonged_mock_stream_and_zero_disk_writes(
         while time.monotonic() < deadline and not ctrl.is_connected_and_operational():
             time.sleep(0.01)
 
-        pid = ctrl.start_measurement(
-            sampling_period_s=0.2,
-            sampling_mode=SamplingMode.INTERVAL_MEAN,
-        )
-        assert pid.startswith("P_")
-
         # Wait until all 500 frames processed
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline and ctrl.get_diagnostics().total_queries < 500:
             time.sleep(0.02)
 
-        counters = ctrl.stop_measurement(reason="USER_STOP")
         ctrl.stop_connection()
 
         diag = ctrl.get_diagnostics()
@@ -569,14 +558,9 @@ def test_rs485_25_28_ram_only_prolonged_mock_stream_and_zero_disk_writes(
         assert diag.total_queries == 500
         assert diag.valid_responses == 499
         assert diag.invalid_responses == 1
-        assert counters.n_lookup_rows >= 3
+        assert len(ctrl.live_buffer) == 500
 
-        rows = ctrl.period_manager.get_lut_rows()
-        assert len(rows) == counters.n_lookup_rows
-        assert all(r.source == DataSourceType.DIRECT_RS485 for r in rows)
-        assert all(r.arduino_ms is None for r in rows)
-
-        # V1.3 RAM-only guarantee: ZERO database/CSV/log files created on disk
+        # V1.4 RAM-only guarantee: ZERO database/CSV/log files created on disk
         assert list(tmp_path.rglob("*.sqlite3")) == []
         assert list(tmp_path.rglob("*.csv")) == []
         assert list(tmp_path.rglob("*.log")) == []
@@ -652,12 +636,7 @@ def test_rs485_01_21_22_23_24_27_full_gui_integration_and_hardware_default(
             app.processEvents()
             time.sleep(0.02)
 
-        ctrl.start_measurement(
-            sampling_period_s=0.2,
-            sampling_mode=SamplingMode.INTERVAL_MEAN,
-        )
-
-        # Let stream populate plot, compass, stats, LUT, diagnostics
+        # Let stream populate plot, compass, KPI strip, diagnostics automatically
         deadline = time.monotonic() + 2.5
         while time.monotonic() < deadline and ctrl.get_diagnostics().valid_responses < 15:
             win._refresh_ui(force=True)
@@ -677,19 +656,10 @@ def test_rs485_01_21_22_23_24_27_full_gui_integration_and_hardware_default(
         assert "°" in win.compass_widget.numeric_dir_label.text()
         assert "---°" not in win.compass_widget.numeric_dir_label.text()
 
-        # RS485-23: StatisticsPanel updated with valid mean wind speed
-        stats = ctrl.get_period_statistics(StatisticsSource.RAW_VALID)
-        assert stats.n_valid >= 10
-        assert 12.0 <= float(stats.speed_mean_mps) <= 15.5
-
-        # RS485-24: LookupTableWidget populated
-        assert win.lookup_widget.model.rowCount() >= 1
-
         # RS485-27: DiagnosticsPanel & status bar report DIRECT RS485 cleanly
         assert "DIRECT RS485" in win.status_source_lbl.text()
         assert "$WIMWV" in ctrl.get_diagnostics().last_raw_message
 
-        ctrl.stop_measurement(reason="USER_STOP")
         ctrl.stop_connection()
     finally:
         win._ui_timer.stop()

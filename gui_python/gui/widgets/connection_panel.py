@@ -36,9 +36,9 @@ class ConnectionPanel(QGroupBox):
     any COM port automatically. No runtime simulation exists in V1.3.1.
     """
 
-    connect_hardware_requested = Signal(str)  # Temporary legacy Arduino fallback pending FA05
     connect_direct_rs485_requested = Signal(str, int, bool, float)  # port, baud, enable_cu, interval_s
     stop_requested = Signal()
+    diagnostics_toggled = Signal(bool)
     settings_requested = Signal()
     exit_fullscreen_requested = Signal()
 
@@ -70,10 +70,7 @@ class ConnectionPanel(QGroupBox):
         self.mode_combo.addItem(
             "Direct USB-RS485 (DSD TECH)", DataSourceType.DIRECT_RS485.value
         )
-        self.mode_combo.addItem(
-            "Arduino Uno R3 (legacy)", DataSourceType.HARDWARE.value
-        )
-        self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
+        self.mode_combo.setEnabled(False)
         row1.addWidget(self.mode_combo)
 
         self.hw_container = QWidget()
@@ -216,8 +213,20 @@ class ConnectionPanel(QGroupBox):
         self.errors_label.setStyleSheet(f"color: {COLORS['text_secondary']}; font-weight: 600;")
         row3.addWidget(self.errors_label)
 
+        self.diagnostics_toggle_btn = QPushButton("Mostra diagnostica")
+        self.diagnostics_toggle_btn.setObjectName("SecondaryBtn")
+        self.diagnostics_toggle_btn.setCheckable(True)
+        self.diagnostics_toggle_btn.setChecked(False)
+        self.diagnostics_toggle_btn.setSizePolicy(
+            QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
+        )
+        self.diagnostics_toggle_btn.setToolTip(
+            "Mostra o nasconde il pannello di diagnostica essenziale e il log eventi seriali"
+        )
+        self.diagnostics_toggle_btn.toggled.connect(self._on_diagnostics_toggled)
+        row3.addWidget(self.diagnostics_toggle_btn)
+
         root.addLayout(row3)
-        self._on_mode_changed()
 
     @property
     def selected_source_type(self) -> DataSourceType:
@@ -231,10 +240,26 @@ class ConnectionPanel(QGroupBox):
             lay.setSpacing(max(4, tokens.widget_spacing - 2))
         self.connect_btn.setMinimumHeight(tokens.button_min_height)
         self.stop_btn.setMinimumHeight(tokens.button_min_height)
+        self.diagnostics_toggle_btn.setMinimumHeight(tokens.button_min_height)
         self.refresh_btn.setMinimumHeight(tokens.button_min_height)
         self.fullscreen_exit_btn.setMinimumHeight(tokens.button_min_height)
         self.settings_btn.setMinimumHeight(tokens.button_min_height)
         self.settings_btn.setFixedWidth(max(34, tokens.button_min_height + 6))
+
+    def set_diagnostics_visible(self, visible: bool) -> None:
+        flag = bool(visible)
+        self.diagnostics_toggle_btn.blockSignals(True)
+        self.diagnostics_toggle_btn.setChecked(flag)
+        self.diagnostics_toggle_btn.setText(
+            "Nascondi diagnostica" if flag else "Mostra diagnostica"
+        )
+        self.diagnostics_toggle_btn.blockSignals(False)
+
+    def _on_diagnostics_toggled(self, checked: bool) -> None:
+        self.diagnostics_toggle_btn.setText(
+            "Nascondi diagnostica" if checked else "Mostra diagnostica"
+        )
+        self.diagnostics_toggled.emit(bool(checked))
 
     def set_fullscreen_active(self, active: bool) -> None:
         self.fullscreen_exit_btn.setVisible(bool(active))
@@ -249,7 +274,7 @@ class ConnectionPanel(QGroupBox):
             return
 
         for p in self._ports:
-            prefix = "★ " if p.is_likely_arduino else ""
+            prefix = "★ " if p.is_likely_usb_rs485 else ""
             self.port_combo.addItem(f"{prefix}{p.device}", p.device)
 
         if current_dev:
@@ -279,20 +304,12 @@ class ConnectionPanel(QGroupBox):
         except ValueError:
             self.cu_nominal_label.setText("Nominale: —")
 
-    def _on_mode_changed(self) -> None:
-        is_direct = str(self.mode_combo.currentData()) == DataSourceType.DIRECT_RS485.value
-        self.direct_rs485_container.setVisible(is_direct)
-        self.connect_btn.setText("Connetti" if is_direct else "Connetti Arduino")
-
     def _on_connect_clicked(self) -> None:
         port = str(self.port_combo.currentData() or "")
-        if str(self.mode_combo.currentData()) == DataSourceType.DIRECT_RS485.value:
-            baud = int(self.rs485_baud_combo.currentData() or 19200)
-            enable_cu = bool(self.cu_enable_checkbox.isChecked())
-            interval_s = float(self.cu_interval_spin.value())
-            self.connect_direct_rs485_requested.emit(port, baud, enable_cu, interval_s)
-        else:
-            self.connect_hardware_requested.emit(port)
+        baud = int(self.rs485_baud_combo.currentData() or 19200)
+        enable_cu = bool(self.cu_enable_checkbox.isChecked())
+        interval_s = float(self.cu_interval_spin.value())
+        self.connect_direct_rs485_requested.emit(port, baud, enable_cu, interval_s)
 
     def update_status(
         self,
@@ -341,7 +358,6 @@ class ConnectionPanel(QGroupBox):
         if self.connect_btn.isEnabled() != (not is_active):
             self.connect_btn.setEnabled(not is_active)
             self.stop_btn.setEnabled(is_active)
-            self.mode_combo.setEnabled(not is_active)
             self.port_combo.setEnabled(not is_active)
             self.refresh_btn.setEnabled(not is_active)
             self.rs485_baud_combo.setEnabled(not is_active)

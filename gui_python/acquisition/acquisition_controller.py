@@ -1,4 +1,4 @@
-"""Central thread-safe DAQ coordinator between DataSources, RAM buffers, and GUI (V1.3)."""
+"""Central thread-safe CU monitoring coordinator between DataSources, Ring Buffer, and GUI (V1.4)."""
 
 from __future__ import annotations
 
@@ -9,11 +9,6 @@ import threading
 from typing import Callable, Optional
 
 from gui_python.acquisition.acquisition_buffer import AcquisitionBuffer
-from gui_python.acquisition.measurement_period import (
-    MeasurementPeriodManager,
-    PeriodCounters,
-)
-from gui_python.analysis.wind_statistics import WindStatistics
 from gui_python.communication.data_source import DataSource
 from gui_python.core.application_state import ApplicationState
 from gui_python.core.clock import Clock, SystemClock
@@ -30,12 +25,8 @@ from gui_python.core.models import (
     DataSourceType,
     DiagnosticsSnapshot,
     DirectionReference,
-    LookupRow,
     QualityCode,
     RevisionSnapshot,
-    SamplingMode,
-    SessionState,
-    StatisticsSource,
     WindSample,
 )
 
@@ -44,14 +35,14 @@ logger = logging.getLogger(__name__)
 
 
 class AcquisitionController:
-    """Thread-safe RAM-only orchestrator between DataSource workers, buffers, and GUI.
+    """Thread-safe RAM-only coordinator for live CU wind monitoring (V1.4).
 
-    Concurrency architecture (3 threads total):
+    Concurrency architecture (3 threads total; see docs/audit/MULTITHREADING_EVALUATION.md):
     - Thread 1 (GUI): PySide6 main thread reads snapshots via Zero-Work revisions.
-    - Thread 2 (DataSource worker): DirectRS485 / Simulated / temporary Arduino worker
+    - Thread 2 (DataSource worker): DirectRS485 serial reader worker
       pushes events into bounded `_event_queue`.
-    - Thread 3 (Dispatcher): `_dispatch_loop` consumes events, updates `AcquisitionBuffer`,
-      `MeasurementPeriodManager`, and essential diagnostics without ever blocking the GUI.
+    - Thread 3 (Dispatcher): `_dispatch_loop` consumes events, updates `ApplicationState`,
+      `AcquisitionBuffer` (single Ring Buffer for plots), and serial diagnostics.
     """
 
     def __init__(
@@ -61,30 +52,21 @@ class AcquisitionController:
         clock: Optional[Clock] = None,
         on_log: Optional[Callable[[str], None]] = None,
         on_alert: Optional[Callable[[str, str], None]] = None,
-        on_lookup_row: Optional[Callable[[LookupRow], None]] = None,
     ) -> None:
         self._config = config
         self._clock: Clock = clock or SystemClock()
         self._on_log = on_log
         self._on_alert = on_alert
-        self._on_lookup_row = on_lookup_row
 
         self._state = ApplicationState()
         self._state.set_direction_offset_deg(config.acquisition.direction_offset_deg)
         self._state.set_direction_reference(
             DirectionReference(config.acquisition.direction_reference)
         )
-        self._state.set_sampling_period_s(config.acquisition.default_sampling_period_s)
-        self._state.set_sampling_mode(SamplingMode(config.acquisition.default_sampling_mode))
 
         self._live_buffer = AcquisitionBuffer(
             max_samples=config.acquisition.live_buffer_max_samples,
             max_seconds=config.acquisition.live_buffer_max_seconds,
-        )
-        self._period_manager = MeasurementPeriodManager(
-            config=config,
-            clock=self._clock,
-            on_lookup_row=self._handle_lookup_row,
         )
 
         self._event_queue: "queue.Queue[object]" = queue.Queue(
@@ -127,10 +109,6 @@ class AcquisitionController:
         return self._live_buffer
 
     @property
-    def period_manager(self) -> MeasurementPeriodManager:
-        return self._period_manager
-
-    @property
     def event_queue(self) -> "queue.Queue[object]":
         return self._event_queue
 
@@ -150,7 +128,7 @@ class AcquisitionController:
         self._dispatch_thread.start()
 
     def shutdown(self) -> None:
-        """Safe full shutdown: stops active period, stops source, releases RAM, joins threads."""
+        """Safe full shutdown: stops source, closes COM, joins dispatcher thread cleanly."""
         self.stop_connection()
         self._stop_dispatch.set()
         if self._dispatch_thread is not None and self._dispatch_thread.is_alive():
@@ -158,7 +136,7 @@ class AcquisitionController:
         self._dispatch_thread = None
 
     def connect_source(self, source: DataSource) -> None:
-        """Attach and start a hardware DataSource (Direct USB-RS485 or temporary legacy Arduino)."""
+        """Attach and start the Direct USB-RS485 hardware DataSource."""
         with self._source_lock:
             if self._source is not None and self._source.is_running():
                 self.stop_connection()
@@ -171,17 +149,10 @@ class AcquisitionController:
             self._source = source
             self._state.set_source_type(source.source_type)
 
-            if source.source_type == DataSourceType.DIRECT_RS485:
-                baud = int(getattr(source, "rs485_baud", self._config.serial.rs485_baud))
-                poll_ms = int(getattr(source, "nominal_poll_ms", self._config.serial.poll_interval_ms))
-                listener = str(getattr(source, "listener_id", self._config.serial.listener_id))
-                talker = str(getattr(source, "talker_id", self._config.serial.talker_id))
-            else:
-                baud = self._config.serial.usb_baud
-                rate_hz = float(getattr(source, "nominal_rate_hz", 5.0))
-                poll_ms = int(round(1000.0 / max(0.1, rate_hz)))
-                listener = self._config.serial.listener_id
-                talker = self._config.serial.talker_id
+            baud = int(getattr(source, "rs485_baud", self._config.serial.rs485_baud))
+            poll_ms = int(getattr(source, "nominal_poll_ms", self._config.serial.poll_interval_ms))
+            listener = str(getattr(source, "listener_id", self._config.serial.listener_id))
+            talker = str(getattr(source, "talker_id", self._config.serial.talker_id))
 
             self._state.update_device_info(
                 rs485_baud=baud,
@@ -205,10 +176,7 @@ class AcquisitionController:
             self._log(f"Avviata sorgente {source.source_type.value} ({source.port_label})")
 
     def stop_connection(self) -> None:
-        """Stop active measurement period, stop source worker, and close COM port cleanly."""
-        if self._period_manager.is_recording:
-            self.stop_measurement(reason="CONNECTION_STOPPED")
-
+        """Stop source worker and close COM port cleanly."""
         with self._source_lock:
             source = self._source
             self._source = None
@@ -232,7 +200,6 @@ class AcquisitionController:
             ConnectionState.LIVE,
             ConnectionState.DEGRADED,
             ConnectionState.WAITING_SENSOR,
-            ConnectionState.ARDUINO_CONNECTED,
         )
 
     def set_direction_offset(self, offset_deg: float) -> bool:
@@ -246,82 +213,10 @@ class AcquisitionController:
     def set_direction_reference(self, ref: DirectionReference) -> bool:
         return self._state.set_direction_reference(ref)
 
-    def send_diagnostic_command(self, command: str) -> bool:
-        """Send read-only command to temporary Arduino source (disabled during active period)."""
-        if self._period_manager.is_recording:
-            return False
-        with self._source_lock:
-            if self._source is None or not self._source.is_running():
-                return False
-            ok = self._source.send_command(command)
-            if ok:
-                self._log(f"Inviato comando diagnostico: {command}")
-            return ok
-
-    # ------------------------------------------------------------------
-    # Temporary Measurement Period Control (RAM-only)
-    # ------------------------------------------------------------------
-
-    def start_measurement(
-        self,
-        *,
-        sampling_period_s: float,
-        sampling_mode: SamplingMode,
-    ) -> str:
-        if not self.is_connected_and_operational():
-            raise RuntimeError(
-                "Impossibile avviare la misurazione: nessuna sorgente attiva connessa."
-            )
-        if self._period_manager.is_recording:
-            raise RuntimeError("Una misurazione è già in corso.")
-
-        self._state.set_sampling_period_s(sampling_period_s)
-        self._state.set_sampling_mode(sampling_mode)
-
-        period_id = self._period_manager.start_period(
-            sampling_period_s=sampling_period_s,
-            sampling_mode=sampling_mode,
-            source=self._state.source_type,
-        )
-        self._state.set_session_state(SessionState.RECORDING)
-        self._bump_rev(diag=True)
-        self._log(
-            f"Avviato periodo {period_id} — Ts={sampling_period_s:g} s, modalità={sampling_mode.value} (RAM)"
-        )
-        return period_id
-
-    def stop_measurement(self, reason: str = "USER_STOP") -> PeriodCounters:
-        counters = self._period_manager.stop_period(reason=reason, interrupted=False)
-        self._state.set_session_state(self._period_manager.state)
-        self._bump_rev(diag=True)
-        self._log(
-            f"Periodo terminato ({reason}): {counters.n_lookup_rows} righe LUT generate "
-            f"({counters.n_lookup_in_ram} in RAM), {counters.n_raw_samples} campioni grezzi."
-        )
-        return counters
-
-    def reset_measurement_period(self) -> None:
-        self._period_manager.reset_period()
-        self._state.set_session_state(SessionState.IDLE)
-        self._bump_rev(diag=True)
-        self._log("Periodo di misurazione azzerato (buffer LUT e statistiche resettati).")
-
     def notify_sample_queue_overflow(self) -> None:
         with self._diag_lock:
             self._diag.dropped_samples += 1
             self._diag.last_error_message = "SAMPLE_QUEUE_OVERFLOW: coda eventi satura"
-        if self._period_manager.is_recording:
-            with self._diag_lock:
-                self._diag.interruptions_count += 1
-            self._period_manager.stop_period(
-                reason="SAMPLE_QUEUE_OVERFLOW",
-                interrupted=True,
-            )
-            self._state.set_session_state(self._period_manager.state)
-            self._alert(
-                "Overflow coda acquisizione",
-                "Il periodo di misurazione è stato arrestato (INTERRUPTED) per evitare perdite silenziose.",
-            )
         self._bump_rev(diag=True)
         self._log_throttled("SAMPLE_QUEUE_OVERFLOW", "ATTENZIONE: overflow coda campioni!")
 
@@ -335,9 +230,6 @@ class AcquisitionController:
                 acquisition_rev=self._acq_rev,
                 buffer_rev=self._live_buffer.revision,
                 connection_rev=self._conn_rev,
-                period_rev=self._period_manager.period_rev,
-                lut_rev=self._period_manager.lut_rev,
-                stats_rev=self._period_manager.stats_rev,
                 diagnostics_rev=self._diag_rev,
             )
 
@@ -382,7 +274,6 @@ class AcquisitionController:
                 format_errors=self._diag.format_errors,
                 talker_id_errors=self._diag.talker_id_errors,
                 non_ascii_errors=self._diag.non_ascii_errors,
-                arduino_resets=self._diag.arduino_resets,
                 com_port=self._diag.com_port,
                 baud_rate=self._diag.baud_rate,
                 nominal_rate_hz=self._diag.nominal_rate_hz,
@@ -404,32 +295,20 @@ class AcquisitionController:
                 interruptions_count=self._diag.interruptions_count,
             )
 
-    def get_period_counters(self) -> PeriodCounters:
-        return self._period_manager.get_counters()
-
-    def get_period_statistics(
-        self, basis: StatisticsSource = StatisticsSource.RAW_VALID
-    ) -> WindStatistics:
-        return self._period_manager.get_statistics(basis=basis)
-
     # ------------------------------------------------------------------
     # Internal Event Dispatcher
     # ------------------------------------------------------------------
 
     def _dispatch_loop(self) -> None:
         while not self._stop_dispatch.is_set():
-            timeout_s = 0.05 if self._period_manager.is_recording else 0.5
             try:
-                ev = self._event_queue.get(timeout=timeout_s)
+                ev = self._event_queue.get(timeout=0.2)
                 self._process_event(ev)
             except queue.Empty:
                 pass
             except Exception as exc:
                 logger.exception("Unhandled error in AcquisitionController loop: %s", exc)
                 self._log_throttled("DISPATCH_ERR", f"Errore interno dispatcher: {exc}")
-
-            if self._period_manager.is_recording:
-                self._period_manager.tick()
 
     def _process_event(self, ev: object) -> None:
         if isinstance(ev, SampleEvent):
@@ -444,27 +323,11 @@ class AcquisitionController:
     def _handle_sample_event(self, ev: SampleEvent) -> None:
         sample = ev.sample
 
-        # Temporary Arduino reset handling (pending FA05 physical gate)
-        if ev.arduino_reset_detected:
-            with self._diag_lock:
-                self._diag.arduino_resets += 1
-                self._diag.interruptions_count += 1
-                self._diag.last_error_message = "ARDUINO_RESET rilevato"
-            self._log("ATTENZIONE: rilevato reset inatteso di Arduino.")
-            if self._period_manager.is_recording:
-                self._period_manager.stop_period(reason="ARDUINO_RESET", interrupted=True)
-                self._state.set_session_state(self._period_manager.state)
-                self._alert(
-                    "Reset Arduino rilevato",
-                    "Il periodo attivo è stato arrestato (INTERRUPTED) a seguito di un reset di Arduino.",
-                )
-
         # Duplicate guard: identical consecutive physical values with distinct sequence_id are ALWAYS valid!
         with self._diag_lock:
             dup_key = (
                 sample.connection_id,
                 int(sample.sequence_id),
-                None if sample.arduino_unwrapped_ms is None else int(sample.arduino_unwrapped_ms),
             )
             if self._last_sample_key == dup_key:
                 self._diag.duplicate_samples += 1
@@ -496,11 +359,7 @@ class AcquisitionController:
                 self._consecutive_errors = 0
                 prev_st = self._state.connection_state
                 self._state.set_connection_state(ConnectionState.LIVE, "Acquisizione LIVE")
-                self._diag.source_state = (
-                    "LIVE (Direct RS485)"
-                    if sample.source == DataSourceType.DIRECT_RS485
-                    else "LIVE (Arduino legacy)"
-                )
+                self._diag.source_state = "LIVE (Direct RS485)"
                 if prev_st != ConnectionState.LIVE:
                     self._bump_rev(conn=True)
             else:
@@ -518,9 +377,6 @@ class AcquisitionController:
                     self._bump_rev(conn=True)
 
         self._bump_rev(acq=True, diag=True)
-
-        if self._period_manager.is_recording:
-            self._period_manager.ingest_sample(sample)
 
     def _record_sample_error_locked(self, sample: WindSample) -> None:
         st = sample.sensor_status
@@ -551,26 +407,10 @@ class AcquisitionController:
             with self._diag_lock:
                 self._diag.source_state = "Direct RS485 (CU attivato)"
             self._log(f"Direct RS485 comando CU inviato: {msg.raw_line}")
-        elif msg.kind in ("BOOT", "SENSOR_RESET"):
+        elif msg.kind == "SENSOR_RESET":
             with self._diag_lock:
-                self._diag.source_state = (
-                    f"RESET ({msg.params.get('reason', 'sensor')})"
-                    if msg.kind == "SENSOR_RESET"
-                    else f"BOOT ({msg.params.get('fw', 'arduino')})"
-                )
-            self._log(f"Discontinuità dispositivo ({msg.kind}): {msg.raw_line}")
-            if self._period_manager.is_recording:
-                reason_code = "SENSOR_RESET" if msg.kind == "SENSOR_RESET" else "ARDUINO_RESET"
-                with self._diag_lock:
-                    self._diag.arduino_resets += 1
-                    self._diag.interruptions_count += 1
-                    self._diag.last_error_message = f"{reason_code} ({msg.kind})"
-                self._period_manager.stop_period(reason=reason_code, interrupted=True)
-                self._state.set_session_state(self._period_manager.state)
-                self._alert(
-                    "Discontinuità sensore rilevata",
-                    f"Ricevuto evento {msg.kind} durante la misurazione: periodo arrestato in sicurezza.",
-                )
+                self._diag.source_state = f"RESET ({msg.params.get('reason', 'sensor')})"
+            self._log(f"Discontinuità sensore ({msg.kind}): {msg.raw_line}")
         elif msg.kind == "CONFIG":
             rs485 = int(msg.params["rs485_baud"]) if "rs485_baud" in msg.params else None
             poll = int(msg.params["poll_ms"]) if "poll_ms" in msg.params else None
@@ -602,21 +442,6 @@ class AcquisitionController:
         self._bump_rev(conn=True, diag=True)
         self._log(f"Stato connessione -> {ev.state.value}: {ev.detail}")
 
-        if ev.state in (ConnectionState.DISCONNECTED, ConnectionState.ERROR):
-            if self._period_manager.is_recording:
-                with self._diag_lock:
-                    self._diag.interruptions_count += 1
-                self._period_manager.stop_period(
-                    reason=f"DISCONNECTED ({ev.detail})",
-                    interrupted=True,
-                )
-                self._state.set_session_state(self._period_manager.state)
-                self._alert(
-                    "Disconnessione durante la misurazione",
-                    f"Il periodo di misurazione è stato arrestato (INTERRUPTED): {ev.detail}.\n"
-                    "Ricollegare manualmente tramite il pulsante Connetti.",
-                )
-
     def _handle_source_error_event(self, ev: SourceErrorEvent) -> None:
         with self._diag_lock:
             self._diag.last_error_message = f"{ev.code}: {ev.message}"
@@ -626,20 +451,6 @@ class AcquisitionController:
                 self._diag.frame_errors += 1
         self._bump_rev(diag=True)
         self._log_throttled(ev.code, f"Errore sorgente [{ev.code}]: {ev.message}")
-
-        if ev.fatal and self._period_manager.is_recording:
-            with self._diag_lock:
-                self._diag.interruptions_count += 1
-            self._period_manager.stop_period(
-                reason=f"SOURCE_ERROR: {ev.code}",
-                interrupted=True,
-            )
-            self._state.set_session_state(self._period_manager.state)
-            self._alert("Errore connessione", ev.message)
-
-    def _handle_lookup_row(self, row: LookupRow) -> None:
-        if self._on_lookup_row is not None:
-            self._on_lookup_row(row)
 
     # ------------------------------------------------------------------
     # Helpers

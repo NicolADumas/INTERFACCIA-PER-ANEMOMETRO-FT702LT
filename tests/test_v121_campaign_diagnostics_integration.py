@@ -1,4 +1,4 @@
-"""Diagnostics overhead & mixed operational GUI continuity tests (V1.3 RAM-only)."""
+"""Diagnostics overhead & mixed operational GUI continuity tests (V1.4 CU Monitoring)."""
 
 from __future__ import annotations
 
@@ -13,10 +13,7 @@ from PySide6.QtWidgets import QApplication
 
 from gui_python.acquisition.acquisition_controller import AcquisitionController
 from gui_python.core.config import AppConfig
-from gui_python.core.models import (
-    ConnectionState,
-    SamplingMode,
-)
+from gui_python.core.models import ConnectionState
 from gui_python.gui.design_system import LayoutProfile, ProfileSelectionMode, WindowMode
 from gui_python.gui.main_window import MainWindow
 from gui_python.gui.widgets.display_settings_dialog import DisplaySettingsSnapshot
@@ -54,10 +51,10 @@ def test_c11_diagnostics_overhead_and_runtime_accuracy() -> None:
         ctrl.shutdown()
 
 
-def test_c10_mixed_operational_gui_scenario_preserves_scientific_continuity(
+def test_c10_mixed_operational_gui_scenario_preserves_monitoring_continuity(
     qapp: QApplication, tmp_path: Path
 ) -> None:
-    """C10.6 & INT-16: Mixed GUI actions (scale, profile, tabs, minimize/restore, dialog) during active measurement."""
+    """C10.6 & INT-16: Mixed GUI actions (scale, profile, minimize/restore, dialog) during live CU stream."""
     cfg = AppConfig()
     win = MainWindow(cfg, preferences_path=tmp_path / "prefs.json")
     try:
@@ -78,9 +75,7 @@ def test_c10_mixed_operational_gui_scenario_preserves_scientific_continuity(
             qapp.processEvents()
             time.sleep(0.02)
 
-        win._start_measurement(0.2, SamplingMode.SNAPSHOT.value)
-
-        # Exercise mixed operational interactions while measurement runs
+        # Exercise mixed operational interactions while live stream runs
         win.plot_widget.set_max_speed(35.0)
         win.plot_widget.set_autoscale_y(True)
         win.plot_widget.set_autoscale_y(False)
@@ -90,10 +85,8 @@ def test_c10_mixed_operational_gui_scenario_preserves_scientific_continuity(
             ),
             persist=False,
         )
-        for i in range(win.tabs.count()):
-            win.tabs.setCurrentIndex(i)
-            qapp.processEvents()
-            time.sleep(0.08)
+        win.compass_widget.damping_checkbox.setChecked(False)
+        win.compass_widget.damping_checkbox.setChecked(True)
 
         win.showMinimized()
         qapp.processEvents()
@@ -101,7 +94,6 @@ def test_c10_mixed_operational_gui_scenario_preserves_scientific_continuity(
         win.showNormal()
         qapp.processEvents()
 
-        # Open & close settings dialog cleanly
         dlg = win.create_display_settings_dialog()
         dlg.show()
         qapp.processEvents()
@@ -110,15 +102,13 @@ def test_c10_mixed_operational_gui_scenario_preserves_scientific_continuity(
         qapp.processEvents()
 
         time.sleep(0.25)
-        win._stop_measurement()
         win._stop_connection()
         qapp.processEvents()
 
         diag = win.controller.get_diagnostics()
-        counters = win.controller.get_period_counters()
         assert diag.dropped_samples == 0
-        assert counters.n_lookup_rows >= 3
-        assert len(win.controller.period_manager.get_lut_rows()) == counters.n_lookup_rows
+        assert diag.valid_responses >= 5
+        assert len(win.controller.live_buffer) >= 5
     finally:
         win._ui_timer.stop()
         win.controller.shutdown()

@@ -64,8 +64,6 @@ def build_validated_sample(
     *,
     sequence_id: int,
     connection_id: str,
-    arduino_ms: Optional[int],
-    arduino_unwrapped_ms: Optional[int],
     received_monotonic_ns: int,
     received_timestamp_utc: str,
     wind_speed_mps: Optional[float],
@@ -91,8 +89,6 @@ def build_validated_sample(
         return WindSample(
             sequence_id=sequence_id,
             connection_id=connection_id,
-            arduino_ms=arduino_ms,
-            arduino_unwrapped_ms=arduino_unwrapped_ms,
             received_monotonic_ns=received_monotonic_ns,
             received_timestamp_utc=received_timestamp_utc,
             wind_speed_mps=None,
@@ -110,8 +106,6 @@ def build_validated_sample(
         return WindSample(
             sequence_id=sequence_id,
             connection_id=connection_id,
-            arduino_ms=arduino_ms,
-            arduino_unwrapped_ms=arduino_unwrapped_ms,
             received_monotonic_ns=received_monotonic_ns,
             received_timestamp_utc=received_timestamp_utc,
             wind_speed_mps=None,
@@ -131,8 +125,6 @@ def build_validated_sample(
         return WindSample(
             sequence_id=sequence_id,
             connection_id=connection_id,
-            arduino_ms=arduino_ms,
-            arduino_unwrapped_ms=arduino_unwrapped_ms,
             received_monotonic_ns=received_monotonic_ns,
             received_timestamp_utc=received_timestamp_utc,
             wind_speed_mps=None,
@@ -153,8 +145,6 @@ def build_validated_sample(
         return WindSample(
             sequence_id=sequence_id,
             connection_id=connection_id,
-            arduino_ms=arduino_ms,
-            arduino_unwrapped_ms=arduino_unwrapped_ms,
             received_monotonic_ns=received_monotonic_ns,
             received_timestamp_utc=received_timestamp_utc,
             wind_speed_mps=speed_opt,
@@ -172,8 +162,6 @@ def build_validated_sample(
         return WindSample(
             sequence_id=sequence_id,
             connection_id=connection_id,
-            arduino_ms=arduino_ms,
-            arduino_unwrapped_ms=arduino_unwrapped_ms,
             received_monotonic_ns=received_monotonic_ns,
             received_timestamp_utc=received_timestamp_utc,
             wind_speed_mps=None,
@@ -195,8 +183,6 @@ def build_validated_sample(
         return WindSample(
             sequence_id=sequence_id,
             connection_id=connection_id,
-            arduino_ms=arduino_ms,
-            arduino_unwrapped_ms=arduino_unwrapped_ms,
             received_monotonic_ns=received_monotonic_ns,
             received_timestamp_utc=received_timestamp_utc,
             wind_speed_mps=speed_f,
@@ -220,8 +206,6 @@ def build_validated_sample(
     return WindSample(
         sequence_id=sequence_id,
         connection_id=connection_id,
-        arduino_ms=arduino_ms,
-        arduino_unwrapped_ms=arduino_unwrapped_ms,
         received_monotonic_ns=received_monotonic_ns,
         received_timestamp_utc=received_timestamp_utc,
         wind_speed_mps=speed_f,
