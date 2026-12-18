@@ -11,7 +11,7 @@
   },
   "acquisition": {
     "direction_offset_deg": 0.0,
-    "direction_reference": "TRUE_NORTH_VERIFIED",
+    "direction_reference": "SENSOR_RELATIVE",
     "calm_speed_threshold_mps": 0.0,
     "stale_timeout_s": 2.0,
     "degraded_error_threshold": 3,

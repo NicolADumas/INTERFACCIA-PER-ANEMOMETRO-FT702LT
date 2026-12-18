@@ -24,7 +24,7 @@ class ApplicationState:
         self._last_sample: Optional[WindSample] = None
         self._last_valid_sample: Optional[WindSample] = None
         self._direction_offset_deg: float = 0.0
-        self._direction_reference: DirectionReference = DirectionReference.TRUE_NORTH_VERIFIED
+        self._direction_reference: DirectionReference = DirectionReference.SENSOR_RELATIVE
         self._rs485_baud: int = 19200
         self._nominal_poll_ms: int = 200
         self._listener_id: str = "01"

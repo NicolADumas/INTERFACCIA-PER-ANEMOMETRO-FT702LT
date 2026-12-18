@@ -40,8 +40,115 @@ class ConnectionState(str, Enum):
 
 
 class DirectionReference(str, Enum):
+    """Directional coordinate reference system (R05).
+
+    Default is SENSOR_RELATIVE (unverified datum). TRUE_NORTH_VERIFIED must ONLY
+    be assigned after an explicit physical alignment verification procedure.
+    """
+
     SENSOR_RELATIVE = "SENSOR_RELATIVE"
+    UNVERIFIED_OFFSET = "UNVERIFIED_OFFSET"
     TRUE_NORTH_VERIFIED = "TRUE_NORTH_VERIFIED"
+
+
+class DigitalIntegrity(str, Enum):
+    """Q1 — Digital communication & syntactic frame integrity (R03)."""
+
+    OK = "OK"
+    CHECKSUM_ERROR = "CHECKSUM_ERROR"
+    FRAME_ERROR = "FRAME_ERROR"
+    TIMEOUT = "TIMEOUT"
+
+
+class InstrumentalValidity(str, Enum):
+    """Q2 — Instrument-reported status & documented measurement range validity (R03)."""
+
+    VALID = "VALID"
+    SENSOR_ERROR = "SENSOR_ERROR"
+    OUT_OF_RANGE = "OUT_OF_RANGE"
+    UNAVAILABLE = "UNAVAILABLE"
+
+
+class PhysicalSignificance(str, Enum):
+    """Q3 — Physical significance of wind direction (R03/R04)."""
+
+    DIRECTION_DEFINED = "DIRECTION_DEFINED"
+    CALM_DIRECTION_INDETERMINATE = "CALM_DIRECTION_INDETERMINATE"
+    NOT_APPLICABLE = "NOT_APPLICABLE"
+
+
+class MetrologicalReliability(str, Enum):
+    """Q4 — Calibration / traceability / uncertainty characterization status (R03)."""
+
+    UNVERIFIED_CALIBRATION = "UNVERIFIED_CALIBRATION"
+    CALIBRATION_DOCUMENTED = "CALIBRATION_DOCUMENTED"
+
+
+@dataclass(frozen=True)
+class MetrologicalQuality:
+    """Four independent dimensions of measurement quality (R03).
+
+    Prevents conflating digital integrity (Q1) or sensor status (Q2) with
+    physical directional significance (Q3) or metrological reliability (Q4).
+    """
+
+    digital_integrity: DigitalIntegrity
+    instrumental_validity: InstrumentalValidity
+    physical_significance: PhysicalSignificance
+    metrological_reliability: MetrologicalReliability = (
+        MetrologicalReliability.UNVERIFIED_CALIBRATION
+    )
+
+
+def classify_metrological_quality(
+    *,
+    quality_code: QualityCode,
+    is_valid: bool,
+    checksum_ok: Optional[bool],
+    metrological_reliability: MetrologicalReliability = (
+        MetrologicalReliability.UNVERIFIED_CALIBRATION
+    ),
+) -> MetrologicalQuality:
+    """Derive the 4 independent quality dimensions (Q1..Q4) from sample fields."""
+    if quality_code == QualityCode.TIMEOUT:
+        q1 = DigitalIntegrity.TIMEOUT
+        q2 = InstrumentalValidity.UNAVAILABLE
+        q3 = PhysicalSignificance.NOT_APPLICABLE
+    elif quality_code == QualityCode.CHECKSUM_ERROR or checksum_ok is False:
+        q1 = DigitalIntegrity.CHECKSUM_ERROR
+        q2 = InstrumentalValidity.UNAVAILABLE
+        q3 = PhysicalSignificance.NOT_APPLICABLE
+    elif quality_code == QualityCode.FRAME_ERROR:
+        q1 = DigitalIntegrity.FRAME_ERROR
+        q2 = InstrumentalValidity.UNAVAILABLE
+        q3 = PhysicalSignificance.NOT_APPLICABLE
+    elif quality_code == QualityCode.RANGE_ERROR:
+        q1 = DigitalIntegrity.OK
+        q2 = InstrumentalValidity.OUT_OF_RANGE
+        q3 = PhysicalSignificance.NOT_APPLICABLE
+    elif quality_code == QualityCode.SENSOR_ERROR:
+        q1 = DigitalIntegrity.OK
+        q2 = InstrumentalValidity.SENSOR_ERROR
+        q3 = PhysicalSignificance.NOT_APPLICABLE
+    elif quality_code == QualityCode.CALM and is_valid:
+        q1 = DigitalIntegrity.OK
+        q2 = InstrumentalValidity.VALID
+        q3 = PhysicalSignificance.CALM_DIRECTION_INDETERMINATE
+    elif quality_code == QualityCode.VALID and is_valid:
+        q1 = DigitalIntegrity.OK
+        q2 = InstrumentalValidity.VALID
+        q3 = PhysicalSignificance.DIRECTION_DEFINED
+    else:
+        q1 = DigitalIntegrity.FRAME_ERROR
+        q2 = InstrumentalValidity.UNAVAILABLE
+        q3 = PhysicalSignificance.NOT_APPLICABLE
+
+    return MetrologicalQuality(
+        digital_integrity=q1,
+        instrumental_validity=q2,
+        physical_significance=q3,
+        metrological_reliability=metrological_reliability,
+    )
 
 
 @dataclass(frozen=True)
@@ -70,6 +177,19 @@ class WindSample:
     is_valid: bool
     quality_code: QualityCode
     source: DataSourceType
+    direction_reference: DirectionReference = DirectionReference.SENSOR_RELATIVE
+    metrological_quality: Optional[MetrologicalQuality] = None
+
+    @property
+    def quality_dimensions(self) -> MetrologicalQuality:
+        """Return the 4 independent metrological quality dimensions (Q1..Q4)."""
+        if self.metrological_quality is not None:
+            return self.metrological_quality
+        return classify_metrological_quality(
+            quality_code=self.quality_code,
+            is_valid=self.is_valid,
+            checksum_ok=self.checksum_ok,
+        )
 
     @property
     def is_calm(self) -> bool:

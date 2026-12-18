@@ -1,7 +1,8 @@
 # Studio Scientifico del Sensore FT Technologies FT702LT
 
 > **Versione sistema:** FT702LT V1.4 — *Real-Time Wind Monitoring* (architettura CU-only)  
-> **Documento di riferimento primario:** *FT702LT Flat Front Wind Sensor Manual — Digital RS485*, codice **A4206-4-EN** (Luglio 2017)  
+> **Documento di riferimento primario:** *FT702LT Turbine Control Wind Sensor — User Handbook*, codice **A4781, Issue 4** (Agosto 2005)  
+> **Documento complementare (solo caratteristiche compatibili):** *FT702LT Flat Front Wind Sensor Manual — Digital RS485*, codice **A4206-4-EN** (Luglio 2017)  
 > **Stato verifiche sperimentali fisiche:** Evidenza preliminare positiva in CU su `COM4` (DSD TECH FTDI, `19200 8N1`, `987/987` campioni validi, ultimo frame `$WIMWV,266,R,000.0,M,A*3C`); accettazione fisica bussola con vento `> 0 m/s` e verifica fisica `CUD`/`CUE` su power-cycle reale ancora **`PENDING`**.
 
 ---
@@ -91,7 +92,7 @@ FT702LT V1.4 — Real-Time Wind Monitoring (Python, CU-Only)
 ### 4.3 Frequenza di aggiornamento, risposta temporale e filtraggio
 
 - **[SPEC — A4206-4-EN]** La cadenza massima nominale in modalità *Continuous Update* (`CUE00001`) corrisponde a un intervallo di **0,2 s** (`5 Hz`), essendo il parametro `sssss` espresso in multipli di `0,2 s` (`00001`..`59999`, da `0,2 s` a `11999,8 s`). *(Nota: il trasduttore supporta nativamente anche una modalità polled/interrogazione descritta nel manuale A4206-4-EN, non esposta come ambiente operativo nell'applicazione V1.4 CU-only.)*
-- **Filtraggio interno (`FL`)**: **[SPEC — A4206-4-EN]** il sensore integra un filtro digitale interno configurabile sul trasduttore; l'applicazione V1.4 **non altera mai** i parametri del filtro interno del sensore.
+- **Filtraggio interno (`FL`)**: **[SPEC — A4781 Issue 4, §3.8.9, p. 24]** il sensore integra un filtro digitale interno **abilitato di fabbrica** (media mobile di **8 letture**, tempo di risposta **≈ 1 s**); lo stato effettivo sull'esemplare fisico rimane `UNKNOWN / NOT VERIFIED` e l'applicazione **non altera mai** i parametri del filtro interno del sensore.
 
 ---
 

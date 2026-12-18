@@ -2,7 +2,7 @@
 
 ## 1. Principi Architetturali
 
-**FT702LT V1.4 — *Real-Time Wind Monitoring*** è un'applicazione desktop Python dedicata esclusivamente al **monitoraggio continuo in tempo reale in modalità Continuous Update (`CU`)** su collegamento diretto **FT702LT → DSD TECH USB-RS485 → PySerial** (**32 file Python** in `gui_python/`, di cui **25 moduli operativi**, `9.577` LOC, `55` classi, `384` funzioni/metodi, **`0` cicli di importazione**).
+**FT702LT V1.4 (+ Rifinitura Scientifica e Metrologica V1.5) — *Real-Time Wind Monitoring*** è un'applicazione desktop Python dedicata esclusivamente al **monitoraggio continuo in tempo reale in modalità Continuous Update (`CU`)** su collegamento diretto **FT702LT → DSD TECH USB-RS485 → PySerial** (**33 file Python** in `gui_python/`, di cui **26 moduli operativi**, `10.182` LOC, `65` classi, `403` funzioni/metodi, **`0` cicli di importazione**), affiancata dallo strumento CLI offline opzionale `tools/experimental_capture.py` (`241` LOC) per acquisizioni sperimentali su richiesta.
 
 Non esistono firmware o codice Arduino, ambiente QUERY, Mode Selector, catalogo comandi, database SQLite, esportazioni CSV/Excel, campagne multi-segmento, simulatori runtime, periodi di misurazione separati, Lookup Table o statistiche cumulative (vedi [audit/FINAL_REPOSITORY_CLEANUP.md](audit/FINAL_REPOSITORY_CLEANUP.md), [audit/FINAL_CU_ONLY_SIMPLIFICATION.md](audit/FINAL_CU_ONLY_SIMPLIFICATION.md) e [archive/HISTORICAL_RELEASES.md](archive/HISTORICAL_RELEASES.md)). Le sole preferenze grafiche risiedono in `config/gui_preferences.json`; i mock sono confinati esclusivamente in `tests/` e `benchmarks/`.
 
@@ -30,8 +30,8 @@ flowchart TB
 |---|---:|---|
 | `core/` | 6 | Modelli immutabili (`models.py`), `AppConfig` (`config.py`), eventi tipizzati (`events.py`), `Clock` monotono/UTC (`clock.py`), stato thread-safe (`application_state.py`), preferenze grafiche (`preferences.py`). |
 | `communication/` | 5 | Protocollo NMEA `$WIMWV` / Polar `$WI,WVP=` / `CUE`/`CUD` + framing `512 B` (`ft702lt_direct_protocol.py`), verificatore setup CU-only (`cu_setup_verifier.py`), worker CU `DirectRS485DataSource` (`direct_rs485_source.py`), `PortManager` con fallback Registro Windows (`port_manager.py`), `DataSource` (`data_source.py`). |
-| `analysis/` | 1 | Validazione fisica, correzione offset geografico e soglia di calma `0.0 m/s` (`data_validation.py`). |
-| `acquisition/` | 2 | Unico Ring Buffer NumPy `O(1)` (`12.000` campioni, `acquisition_buffer.py`) e orchestratore live `AcquisitionController` (`acquisition_controller.py`). |
+| `analysis/` | 2 | Validazione fisica, correzione offset, soglia di calma `0.0 m/s` e qualità separata `Q1..Q4` (`data_validation.py`); libreria offline pura per statistiche scalari, circolari, vettoriali meteorologiche $(u_E,u_N)$, autocorrelazione AR(1)/$N_{\text{eff}}$ e incertezze GUM/VIM (`scientific_analysis.py`). |
+| `acquisition/` | 2 | Unico Ring Buffer NumPy `O(1)` (`12.000` campioni) con separazione livelli `D0/D1` lossless (`get_raw_snapshot()`) e `D3` grafico + decimation simmetrica (`acquisition_buffer.py`), orchestratore live `AcquisitionController` (`acquisition_controller.py`). |
 | `gui/` | 10 | `GuidedSensorSetupDialog` (`sensor_setup_dialog.py`), `MainWindow` (`main_window.py`), Design System V1.1 (`design_system.py`, `responsive_controller.py`, `theme.py`) e **5 widget** in `gui/widgets/` (`ConnectionPanel`, `WindSpeedPlotWidget`, `WindCompassWidget`, `DiagnosticsPanel`, `DisplaySettingsDialog`). |
 | `main.py` | 1 | Entry point diretto CU-only (`GuidedSensorSetupDialog` obbligatorio → `MainWindow`; opzioni `--config`, `--log-level`). |
 
@@ -47,8 +47,8 @@ flowchart TB
 ├───────────────────────────────────────────┬─────────────────────────────┤
 │   WindSpeedPlotWidget (Grafico Unificato) │  WindCompassWidget (4 aree) │
 │   • Y sx (ciano): Velocità [m/s]          │  Quadrante QPixmap / Valore │
-│   • Y dx (arancione): Direzione [0–360°]  │  Offset Nord [°]            │
-│   • Asse X condiviso t ≥ 0 s              │  Rif: Nord geografico ver.  │
+│   • Y dx (arancione): Direzione [0–360°]  │  Offset [°]                 │
+│   • Asse X condiviso t ≥ 0 s              │  Rif: Relativo al sensore   │
 │                                           │  Smorzamento lancetta       │
 ├───────────────────────────────────────────┴─────────────────────────────┤
 │ KPI Essenziali: [ Velocità istantanea ] | [ Direzione geografica ]      │

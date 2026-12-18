@@ -91,7 +91,8 @@ class WindSpeedPlotWidget(QGroupBox):
         self._last_t_now: float = 0.0
         self._last_visible_max_speed: Optional[float] = None
         self._out_of_scale_active: bool = False
-        self._max_points: int = 2000
+        # R11: 3600 points renders the entire 600 s @ 5 Hz (3000 samples) window without decimation
+        self._max_points: int = 3600
         self._last_render_key: Optional[tuple] = None
         self._applied_x_range: Optional[tuple[float, float]] = None
         self._applied_y_max: Optional[float] = None

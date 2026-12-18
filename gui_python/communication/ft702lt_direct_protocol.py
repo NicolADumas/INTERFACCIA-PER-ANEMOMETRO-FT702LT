@@ -4,7 +4,9 @@ Native FT702LT RS485 frame parser supporting NMEA `$WIMWV` and Polar WVP formats
 while reusing its XOR checksum primitives and FT702LT Polar WVP frame parser.
 
 Reference documentation:
-- FT Technologies FT702LT Digital RS485 Manual (A4206-4-EN):
+- Primary: FT Technologies FT702LT Turbine Control Wind Sensor — User Handbook
+  (A4781, Issue 4, August 2005).
+- Complementary (only where compatible): FT702LT Digital RS485 Manual (A4206-4-EN, July 2017):
   * Continuous Update enable:  $aa,CUEsssss*xx\\r\\n  (sssss = 00001..59999 in 0.2 s steps)
   * Continuous Update disable: $aa,CUD*xx\\r\\n       (must be sent within 4 s of sensor power-up)
   * NMEA 0183 MWV sentence:    $WIMWV,045,R,020.0,M,A*3D\\r\\n
@@ -171,7 +173,7 @@ MAX_DIRECT_RX_BUFFER_BYTES: int = 512
 def interval_seconds_to_cu_steps(interval_s: float) -> int:
     """Convert acquisition interval in seconds to FT702LT CUE steps (multiples of 0.2 s).
 
-    Matches the FT702LT manual (A4206-4-EN) and the reference LabVIEW calculation
+    Matches the FT702LT User Handbook (A4781 Issue 4, Aug 2005 / A4206-4-EN) and the reference LabVIEW calculation
     (interval_s / 0.2). Valid range: 1..59999 (0.2 s .. 11999.8 s).
     """
     if isinstance(interval_s, bool) or not isinstance(interval_s, (int, float)):
@@ -215,7 +217,7 @@ def build_ft702lt_cud_command(
 ) -> str:
     """Build FT702LT Continuous Update Disable command: ``$aa,CUD*xx\\r\\n``.
 
-    Note: Per FT702LT manual A4206-4-EN, once CU is active the sensor acts as talker-only
+    Note: Per FT702LT documentation (A4781 Issue 4 / A4206-4-EN), once CU is active the sensor acts as talker-only
     and ignores CUD unless sent within the first 4 seconds after sensor power-up.
     """
     validate_ft702lt_id(listener_id, allow_wildcard=allow_wildcard_listener)

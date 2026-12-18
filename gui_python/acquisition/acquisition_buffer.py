@@ -12,8 +12,23 @@ from gui_python.core.models import QualityCode, WindSample
 
 
 @dataclass(frozen=True)
+class RawBufferSnapshot:
+    """Lossless chronological D0/D1 snapshot from AcquisitionBuffer (never decimated, never masks CALM raw direction)."""
+
+    sequence_id: np.ndarray
+    received_monotonic_ns: np.ndarray
+    raw_speed_mps: np.ndarray
+    raw_direction_deg: np.ndarray
+    corrected_direction_deg: np.ndarray
+    valid_mask: np.ndarray
+    calm_mask: np.ndarray
+    checksum_ok: np.ndarray  # int8: 1=True, 0=False, -1=None
+    revision: int = 0
+
+
+@dataclass(frozen=True)
 class LivePlotData:
-    """Immutable NumPy arrays prepared for PyQtGraph live rendering (NaN breaks curves on errors)."""
+    """Immutable NumPy arrays (D3) prepared for PyQtGraph live rendering (NaN breaks curves on errors/CALM)."""
 
     time_s: np.ndarray
     speed_mps: np.ndarray
@@ -42,8 +57,15 @@ class AcquisitionBuffer:
         self._max_window_ns = int(self._max_seconds * 1_000_000_000)
         self._lock = threading.Lock()
 
-        # Preallocated circular arrays (authoritative float64 precision)
+        # Preallocated circular arrays separating D0 (original indications) from D1/D3 (validated/plot)
+        self._seq_id = np.empty(self._capacity, dtype=np.int64)
         self._rx_ns = np.empty(self._capacity, dtype=np.int64)
+        self._raw_speed = np.empty(self._capacity, dtype=np.float64)
+        self._raw_direction = np.empty(self._capacity, dtype=np.float64)
+        self._corrected_direction = np.empty(self._capacity, dtype=np.float64)
+        self._checksum_ok = np.empty(self._capacity, dtype=np.int8)
+        self._calm = np.empty(self._capacity, dtype=bool)
+        # D3 plot-ready speed/direction (NaN on invalid; NaN on direction during CALM for curve breaks)
         self._speed = np.empty(self._capacity, dtype=np.float64)
         self._direction = np.empty(self._capacity, dtype=np.float64)
         self._valid = np.empty(self._capacity, dtype=bool)
@@ -76,13 +98,19 @@ class AcquisitionBuffer:
 
     def append(self, sample: WindSample) -> None:
         rx_ns = int(sample.received_monotonic_ns)
+        seq_id = int(sample.sequence_id)
+        # D0 — Preserve original received indications intact (including raw direction during CALM!)
+        raw_spd = float(sample.wind_speed_mps) if sample.wind_speed_mps is not None else np.nan
+        raw_dir = float(sample.wind_dir_raw_deg) if sample.wind_dir_raw_deg is not None else np.nan
+        corr_dir = float(sample.wind_dir_corrected_deg) if sample.wind_dir_corrected_deg is not None else np.nan
+        cs_flag = 1 if sample.checksum_ok is True else (0 if sample.checksum_ok is False else -1)
+        is_calm = sample.quality_code == QualityCode.CALM
+
+        # D3 — Graphical display arrays (NaN breaks curves on invalid samples and CALM direction)
         if sample.is_valid and sample.wind_speed_mps is not None:
             spd = float(sample.wind_speed_mps)
             is_val = True
-            if (
-                sample.quality_code != QualityCode.CALM
-                and sample.wind_dir_corrected_deg is not None
-            ):
+            if not is_calm and sample.wind_dir_corrected_deg is not None:
                 direction = float(sample.wind_dir_corrected_deg)
             else:
                 direction = np.nan
@@ -103,7 +131,13 @@ class AcquisitionBuffer:
                 write_idx = self._head
                 self._head = (self._head + 1) % cap
 
+            self._seq_id[write_idx] = seq_id
             self._rx_ns[write_idx] = rx_ns
+            self._raw_speed[write_idx] = raw_spd
+            self._raw_direction[write_idx] = raw_dir
+            self._corrected_direction[write_idx] = corr_dir
+            self._checksum_ok[write_idx] = cs_flag
+            self._calm[write_idx] = is_calm
             self._speed[write_idx] = spd
             self._direction[write_idx] = direction
             self._valid[write_idx] = is_val
@@ -120,34 +154,62 @@ class AcquisitionBuffer:
         with self._lock:
             return self._count
 
-    def _ordered_slices_locked(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        """Extract chronologically ordered copies of currently stored ring contents."""
+    def _extract_ordered_locked(self, arr: np.ndarray) -> np.ndarray:
+        """Extract chronologically ordered copy of a single circular array."""
         cap = self._capacity
         head = self._head
         cnt = self._count
         end = head + cnt
         if end <= cap:
-            return (
-                self._rx_ns[head:end].copy(),
-                self._speed[head:end].copy(),
-                self._direction[head:end].copy(),
-                self._valid[head:end].copy(),
-            )
+            return arr[head:end].copy()
         first = cap - head
         second = cnt - first
-        rx = np.empty(cnt, dtype=np.int64)
-        spd = np.empty(cnt, dtype=np.float64)
-        dir_a = np.empty(cnt, dtype=np.float64)
-        val = np.empty(cnt, dtype=bool)
-        rx[:first] = self._rx_ns[head:]
-        rx[first:] = self._rx_ns[:second]
-        spd[:first] = self._speed[head:]
-        spd[first:] = self._speed[:second]
-        dir_a[:first] = self._direction[head:]
-        dir_a[first:] = self._direction[:second]
-        val[:first] = self._valid[head:]
-        val[first:] = self._valid[:second]
-        return rx, spd, dir_a, val
+        out = np.empty(cnt, dtype=arr.dtype)
+        out[:first] = arr[head:]
+        out[first:] = arr[:second]
+        return out
+
+    def _ordered_slices_locked(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Extract chronologically ordered copies of currently stored D3 ring contents."""
+        return (
+            self._extract_ordered_locked(self._rx_ns),
+            self._extract_ordered_locked(self._speed),
+            self._extract_ordered_locked(self._direction),
+            self._extract_ordered_locked(self._valid),
+        )
+
+    def get_raw_snapshot(self, window_s: Optional[float] = None) -> RawBufferSnapshot:
+        """Return lossless D0/D1 chronological NumPy arrays preserving raw direction during CALM (R06)."""
+        with self._lock:
+            rev = self._revision
+            if self._count == 0:
+                ef = np.empty(0, dtype=np.float64)
+                ei = np.empty(0, dtype=np.int64)
+                eb = np.empty(0, dtype=bool)
+                return RawBufferSnapshot(ei, ei, ef, ef, ef, eb, eb, np.empty(0, dtype=np.int8), revision=rev)
+            seq = self._extract_ordered_locked(self._seq_id)
+            rx = self._extract_ordered_locked(self._rx_ns)
+            r_spd = self._extract_ordered_locked(self._raw_speed)
+            r_dir = self._extract_ordered_locked(self._raw_direction)
+            c_dir = self._extract_ordered_locked(self._corrected_direction)
+            val = self._extract_ordered_locked(self._valid)
+            calm = self._extract_ordered_locked(self._calm)
+            cs = self._extract_ordered_locked(self._checksum_ok)
+
+        if window_s is not None and rx.size > 0:
+            min_ns = int(rx[-1]) - int(float(window_s) * 1_000_000_000)
+            start_idx = int(np.searchsorted(rx, min_ns, side="left"))
+            if start_idx > 0:
+                seq = seq[start_idx:]
+                rx = rx[start_idx:]
+                r_spd = r_spd[start_idx:]
+                r_dir = r_dir[start_idx:]
+                c_dir = c_dir[start_idx:]
+                val = val[start_idx:]
+                calm = calm[start_idx:]
+                cs = cs[start_idx:]
+
+        return RawBufferSnapshot(seq, rx, r_spd, r_dir, c_dir, val, calm, cs, revision=rev)
 
     def get_plot_data(
         self,
@@ -209,8 +271,8 @@ class AcquisitionBuffer:
         if n <= max_points or max_points < 8:
             return time_s, speed_mps, direction_deg, valid_mask
 
-        # Each bucket emits up to 2 points (min & max) plus a NaN sentinel if bucket has gaps
-        n_buckets = max(4, max_points // 3)
+        # Each bucket preserves speed min/max AND direction min/max separately (R11) plus NaN sentinels
+        n_buckets = max(4, max_points // 5)
         edges = np.linspace(0, n, n_buckets + 1, dtype=np.int64)
         out_indices: list[int] = []
 
@@ -219,23 +281,33 @@ class AcquisitionBuffer:
             hi = int(edges[b + 1])
             if hi <= lo:
                 continue
-            seg = speed_mps[lo:hi]
-            finite_mask = np.isfinite(seg)
-            if not np.any(finite_mask):
+            seg_spd = speed_mps[lo:hi]
+            seg_dir = direction_deg[lo:hi]
+            spd_fin = np.isfinite(seg_spd)
+            dir_fin = np.isfinite(seg_dir)
+            if not np.any(spd_fin) and not np.any(dir_fin):
                 out_indices.append(lo)
                 continue
 
-            finite_pos = np.flatnonzero(finite_mask)
-            finite_vals = seg[finite_pos]
-            idx_min = lo + int(finite_pos[int(np.argmin(finite_vals))])
-            idx_max = lo + int(finite_pos[int(np.argmax(finite_vals))])
+            pts: set[int] = set()
+            if np.any(spd_fin):
+                fp = np.flatnonzero(spd_fin)
+                fv = seg_spd[fp]
+                pts.add(lo + int(fp[int(np.argmin(fv))]))
+                pts.add(lo + int(fp[int(np.argmax(fv))]))
+            if np.any(dir_fin):
+                dp = np.flatnonzero(dir_fin)
+                dv = seg_dir[dp]
+                pts.add(lo + int(dp[int(np.argmin(dv))]))
+                pts.add(lo + int(dp[int(np.argmax(dv))]))
 
-            # Preserve chronological order & preserve at least one NaN if gap exists in bucket
-            bucket_pts = sorted({idx_min, idx_max})
-            if not np.all(finite_mask):
-                nan_pos = lo + int(np.flatnonzero(~finite_mask)[0])
-                bucket_pts = sorted(set(bucket_pts + [nan_pos]))
-            out_indices.extend(bucket_pts)
+            # Preserve at least one NaN gap sentinel if either channel has discontinuities
+            if not np.all(spd_fin):
+                pts.add(lo + int(np.flatnonzero(~spd_fin)[0]))
+            if not np.all(dir_fin):
+                pts.add(lo + int(np.flatnonzero(~dir_fin)[0]))
+
+            out_indices.extend(sorted(pts))
 
         # Always keep first & last point for exact X-axis bounds
         if not out_indices or out_indices[0] != 0:

@@ -41,18 +41,19 @@ Velocità e direzione sono sovrapposte in un **unico grafico temporale** con dop
 - **Curva sovrapposta (arancione, asse Y destro `0–360°`):** direzione geografica del vento con interruzione automatica (`NaN`) al passaggio `359° ↔ 0°`.
 - **Finestra temporale e `Torna a Live`:** `30 s`, `60 s`, `120 s`, `300 s`, `600 s`; pan/zoom non consentono mai tempi negativi.
 
-### 1.3 Bussola Direzionale (Nord Geografico Verificato)
+### 1.3 Bussola Direzionale (Riferimento Relativo al Sensore)
 
 Organizzata in 4 aree verticali prive di sovrapposizioni:
 1. **Intestazione:** titolo e badge stato misura (`LIVE`, `CALMA`, `STALE`, `TIMEOUT`, `DISCONNESSO`).
 2. **Quadrante circolare (`QPixmap` cache):** punti cardinali `N, E, S, O`, tacche graduate e lancetta (nascosta in `CALMA` a `0,0 m/s`, errore o disconnessione).
-3. **Lettura numerica:** direzione geografica corretta, settore cardinale e direzione grezza (sempre in tempo reale, mai filtrata).
+3. **Lettura numerica:** direzione corretta, settore cardinale e direzione grezza (sempre in tempo reale, mai filtrata).
 4. **Configurazione:**
-   - **Offset Nord [°]** (`0–359,9°`): correzione software `(grezza + offset) mod 360°`, coerente tra bussola, KPI numerico e curva arancione.
-   - **Riferimento fisso:** **`Nord geografico verificato`**.
-   - **Smorzamento grafico lancetta** (opzionale): smorzamento circolare puramente visivo sulla sola lancetta lungo il percorso angolare minimo (`359°↔0°`, `350°↔10°`).
+   - **Offset [°]** (`0–359,9°`): correzione software `(grezza + offset) mod 360°`, coerente tra bussola, KPI numerico e curva arancione.
+   - **Riferimento (R05):** di default **`Relativo al sensore (non verificato)`** (oppure **`Relativo + offset (non verificato)`** con offset non nullo), per non dichiarare un Nord geografico vero senza procedura di allineamento documentata.
+   - **Smorzamento grafico lancetta** (opzionale, configurazione `PROVISIONAL`): filtro circolare + smorzamento puramente visivo sulla sola lancetta lungo il percorso angolare minimo (`359°↔0°`, `350°↔10°`).
 
-### 1.4 KPI Essenziali e Diagnostica Seriale Collassabile
+### 1.4 KPI Essenziali, Diagnostica Collassabile e Acquisizione Sperimentale Offline
 
-- **KPI sempre visibili:** **Velocità istantanea** e **Direzione geografica (corretta / grezza)**.
+- **KPI sempre visibili:** **Velocità istantanea** e **Direzione (corretta / grezza)**.
 - **Diagnostica collassabile (nascosta di default, richiamabile via `Mostra diagnostica`):** mostra i 12 indicatori essenziali di comunicazione (`Stato connessione`, `Porta COM`, `Baud rate`, `Frequenza reale / nominale`, `Campioni ricevuti`, `Validi`, `Invalidi`, `Errori checksum`, `Timeout`, `Campioni persi`, `Ultimo frame ricevuto`, `Ultimo errore`) e la traccia compatta in RAM degli ultimi `150` eventi seriali con `Pulisci eventi`.
+- **Acquisizione sperimentale offline (opzionale, CLI separato):** per le campagne di prova in laboratorio (`E01–E07`) è disponibile lo script autonomo `tools/experimental_capture.py` (es. `.\.venv\Scripts\python.exe tools\experimental_capture.py --port COM4 --duration 60 --trial-id E01_STILL_AIR --out data_exp\e01.csv`, **chiudendo prima la GUI** per evitare accessi concorrenti a `COM4`), che registra CSV + `.meta.json` su richiesta esplicita senza introdurre alcuna persistenza automatica nella GUI.

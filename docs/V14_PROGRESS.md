@@ -4,7 +4,8 @@
 > **Versione finale:** **`FT702LT V1.4 — REAL-TIME WIND MONITORING`** (Architettura **CU-Only**)  
 > **Branch Git attivo:** `v1.4-essential-interface`  
 > **Baseline V1.3.1 preservata:** tag `v1.3.1-pre-v1.4-baseline` (commit `0c7e30f`)  
-> **Stato corrente:** **CIRCULAR SIGNAL FILTER + 60 FPS + P1–P4 VERIFIED (`152/152 PASS`) — PHYSICAL VISUAL ACCEPTANCE PENDING**
+> **Baseline V1.4 preservata:** tag `v1.4-pre-v1.5-baseline` (commit `f71c892`)  
+> **Stato corrente:** **V1.5 SCIENTIFIC & METROLOGICAL REFINEMENT SOFTWARE COMPLETE (`158/158 PASS`) — PHYSICAL EXPERIMENTAL PROTOCOL E01–E07 PENDING**
 
 ---
 
@@ -21,8 +22,9 @@
 | **Pulizia Finale Repository & Rimozione Arduino** | Eliminati 5 benchmark obsoleti, 10 audit superati, intera `firmware/` (9 file C++), `serial_protocol.py`, `serial_worker.py`, `test_firmware_protocol.cpp` e tutti i riferimenti Arduino (`docs/audit/FINAL_REPOSITORY_CLEANUP.md`) | **COMPLETATO** | **REPOSITORY CLEAN — ARDUINO COMPLETELY REMOVED** |
 | **Audit Forense Bussola (Data vs Rendering)** | Evidenza pre-fix su 9 scenari controllati + `Segoe UI` reale (`docs/audit/COMPASS_DATA_RENDERING_FORENSIC_AUDIT.md`, preservato) | **COMPLETATO (EVIDENZA STORICA)** | **ROOT CAUSE IDENTIFIED** |
 | **Ottimizzazione Bussola P1–P4, 60 FPS & Stabilizzazione Circolare** | P1–P4 + `16 ms` `Qt.PreciseTimer` (`~62,5 FPS`) + `CircularDirectionFilter` $O(1)$ ($\tau_{\text{signal}} = 800\text{ ms}$, coerenza $R$ con isteresi `0,25/0,35`, cap grafico `240°/s`, bypass completo su checkbox OFF): opposte `20↔200°` `-100%` (`0,0°`), disperse `-96%`, oscillazioni `±5..±45°` `-84..87%`, rotazioni reali `360°` preservate (`docs/audit/COMPASS_RENDERING_OPTIMIZATION.md`) | **COMPLETATO LATO SOFTWARE** | **CIRCULAR SIGNAL FILTER IMPLEMENTED — PHYSICAL VISUAL ACCEPTANCE PENDING** |
-| **Validazione & Graphify** | **`152/152 PASS`** (`20` file, exit `0`), soak `600 s` (`0,92%` CPU tot, `0` err, `0` drop), `graphify update .` sincronizzato (`0` cicli, `0` nodi obsoleti), documentazione aggiornata | **COMPLETATO** | **PASS** |
-| **Validazione Fisica Hardware** | Evidenza preliminare positiva in CU su `COM4` (`987/987` validi); restano bussola con vento reale `> 0 m/s` e verifica fisica `CUD`/`CUE` su power-cycle reale `24 V DC` | **PRELIMINARY CU OK — RESIDUAL TESTS PENDING** | **PENDING** |
+| **Validazione & Graphify** | **`158/158 PASS`** (`21` file, exit `0`), soak `600 s` (`0,92%` CPU tot, `0` err, `0` drop), `graphify update .` sincronizzato (`0` cicli), documentazione aggiornata | **COMPLETATO** | **PASS** |
+| **Rifinitura Scientifica e Metrologica V1.5 (`R01–R12`) & Compliance Check `A4781` (2005)** | Modello 10 stadi (`R01–R02`), conformità manuale primario **A4781 Issue 4 (Aug 2005)** + rivalutazione `FL` §3.8.9 p. 24 (media 8 letture, ~1 s), qualità separata `Q1..Q4` (`R03`), convenzione $(u_E,u_N)$ e calma `0,0 m/s` (`R04`), default `SENSOR_RELATIVE`/`UNVERIFIED_OFFSET` (`R05`), `AcquisitionBuffer` `D0/D1` lossless (`R06`), `scientific_analysis.py` offline (`R07–R09`), confronto R10 A/B/C/D (`PROVISIONAL`), grafico lossless `3.600` pt `0,43 ms` (`R11`), CLI offline `tools/experimental_capture.py` (`R12`), `158/158 PASS` (`docs/audit/SCIENTIFIC_METROLOGICAL_REFINEMENT_REPORT.md`) | **COMPLETATO LATO SOFTWARE** | **ORIGINAL HANDBOOK COMPLIANCE — E01–E07 PENDING** |
+| **Validazione Fisica Hardware** | Evidenza preliminare positiva in CU su `COM4` (`987/987` validi); protocollo sperimentale fisico `E01–E07` e verifica parametri interni FT702LT (`FL`/`CF`/`UC`/`HT`/`SV`) ancora aperti | **PRELIMINARY CU OK — E01–E07 PENDING** | **PENDING** |
 
 ---
 

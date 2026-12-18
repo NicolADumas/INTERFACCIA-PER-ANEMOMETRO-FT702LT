@@ -203,12 +203,12 @@ def test_cu_compass_single_geographic_reference_and_offset_coherence(
     win = MainWindow(AppConfig.load(), preferences_path=tmp_path / "prefs.json")
     try:
         cw = win.compass_widget
-        # Reference selector completely removed; single fixed label shown
+        # Reference selector removed; R05 defaults safely to unverified sensor-relative datum
         assert not hasattr(cw, "ref_combo")
         assert not hasattr(cw, "reference_changed")
         assert len(cw.findChildren(QComboBox)) == 0
-        assert cw.ref_value_label.text() == "Nord geografico verificato"
-        assert win.controller.app_state.direction_reference == DirectionReference.TRUE_NORTH_VERIFIED
+        assert "Relativo al sensore" in cw.ref_value_label.text()
+        assert win.controller.app_state.direction_reference == DirectionReference.SENSOR_RELATIVE
 
         # Offset remains mathematically coherent across compass, numeric KPI, and unified graph
         cw.offset_spin.setValue(30.0)

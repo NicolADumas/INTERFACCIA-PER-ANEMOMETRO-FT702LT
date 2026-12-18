@@ -24,7 +24,7 @@ class SerialConfig:
 @dataclass
 class AcquisitionConfig:
     direction_offset_deg: float = 0.0
-    direction_reference: str = "TRUE_NORTH_VERIFIED"
+    direction_reference: str = "SENSOR_RELATIVE"
     calm_speed_threshold_mps: float = 0.0
     stale_timeout_s: float = 2.0
     degraded_error_threshold: int = 3

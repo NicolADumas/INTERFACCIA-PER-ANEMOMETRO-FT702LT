@@ -1,0 +1,32 @@
+{
+  "trial_id": "E01_STILL_AIR_R3",
+  "sensor_id": "FT702LT_UNKNOWN",
+  "port": "COM4",
+  "baud_rate": 19200,
+  "enable_cu": false,
+  "acquisition_interval_s": 0.2,
+  "direction_reference": "SENSOR_RELATIVE",
+  "direction_offset_deg": 0.0,
+  "calm_speed_threshold_mps": 0.0,
+  "tau_signal_s_visual_reference": 0.8,
+  "experimental_conditions": "Ambiente chiuso, aria nominalmente ferma, ripetizione 3",
+  "known_sensor_config": {
+    "primary_handbook": "FT702LT Turbine Control Wind Sensor — User Handbook, A4781, Issue 4, August 2005",
+    "model_variant": "UNKNOWN / NOT VERIFIED",
+    "serial_number": "UNKNOWN / NOT VERIFIED",
+    "firmware_build": "UNKNOWN / NOT VERIFIED",
+    "full_scale_mps": "UNKNOWN / NOT VERIFIED (handbook nominal 0..50 m/s; software validates 0..50 m/s)",
+    "internal_filter_FL": "UNKNOWN / NOT VERIFIED (handbook §3.8.9 p. 24 factory default: enabled, 8-sample moving average, ~1 s response)",
+    "internal_offset_CF": "UNKNOWN / NOT VERIFIED",
+    "user_calibration_UC": "UNKNOWN / NOT VERIFIED",
+    "heater_config_HT": "UNKNOWN / NOT VERIFIED"
+  },
+  "started_utc": "2026-12-16T15:26:41.359403+00:00",
+  "finished_utc": "2026-12-16T15:28:41.495543+00:00",
+  "elapsed_s": 120.136,
+  "rows_written": 600,
+  "valid_rows": 600,
+  "calm_rows": 577,
+  "errors": [],
+  "csv_file": "e01_still_air_r3.csv"
+}

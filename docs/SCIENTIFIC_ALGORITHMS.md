@@ -1,6 +1,7 @@
 # Algoritmi Scientifici, Protocollo e Cinematica Bussola — FT702LT (V1.4)
 
-Riferimento matematico-implementativo verificato direttamente sul codice sorgente della versione `1.4.0` (*Real-Time Wind Monitoring*, architettura CU-only).  
+Riferimento matematico-implementativo verificato direttamente sul codice sorgente della versione `1.4.0` con **Rifinitura Scientifica e Metrologica V1.5** (*Real-Time Wind Monitoring*, architettura CU-only).  
+Per il modello formale a 10 stadi, la separazione delle 4 dimensioni di qualità (`Q1..Q4`), il confronto A/B/C/D e il protocollo sperimentale `E01–E07` si veda [audit/SCIENTIFIC_METROLOGICAL_REFINEMENT_REPORT.md](audit/SCIENTIFIC_METROLOGICAL_REFINEMENT_REPORT.md).  
 Per lo studio fisico del trasduttore e il protocollo RS485 si vedano [FT702LT_SENSOR_STUDY.md](FT702LT_SENSOR_STUDY.md), [FT702LT_PROTOCOL_REPORT.md](FT702LT_PROTOCOL_REPORT.md) e [FT702LT_PROTOCOL_COMPLIANCE.md](FT702LT_PROTOCOL_COMPLIANCE.md).  
 *(Le formule del sottosistema statistico/Lookup Table rimosso in V1.4 sono archiviate in [archive/STATISTICAL_DAQ_ARCHIVED.md](archive/STATISTICAL_DAQ_ARCHIVED.md).)*
 
@@ -81,7 +82,7 @@ Modulo: `gui_python/gui/widgets/wind_compass.py` (validazione completa in [audit
 
 $$\Delta\theta = \bigl((\theta_{\text{target}} - \theta_{\text{current}} + 180^{\circ}) \bmod 360^{\circ}\bigr) - 180^{\circ} \in [-180^{\circ}, +180^{\circ})$$
 
-- **Stabilizzazione del segnale circolare (`CircularDirectionFilter`) e smorzamento grafico 60 FPS (`Smorzamento grafico lancetta`, vedi [audit/COMPASS_RENDERING_OPTIMIZATION.md](audit/COMPASS_RENDERING_OPTIMIZATION.md)):**
+- **Stabilizzazione del segnale circolare (`CircularDirectionFilter`, configurazione `PROVISIONAL`) e smorzamento grafico 60 FPS (`Smorzamento grafico lancetta`, vedi [audit/COMPASS_RENDERING_OPTIMIZATION.md](audit/COMPASS_RENDERING_OPTIMIZATION.md) e [audit/SCIENTIFIC_METROLOGICAL_REFINEMENT_REPORT.md](audit/SCIENTIFIC_METROLOGICAL_REFINEMENT_REPORT.md)):**
   - Pipeline esclusivamente visiva della bussola (non modifica mai dati grezzi, valori numerici istantanei, grafico temporale, Ring Buffer, validazione o filtri interni del sensore): `Direzione reale → Direzione corretta → CircularDirectionFilter → Target lancetta → Smorzamento grafico 60 FPS`.
   - **Filtro esponenziale vettoriale circolare ($O(1)$ tempo/memoria, aggiornato solo su nuovi campioni validi non-`CALMA` mediante `received_monotonic_ns`, senza rinormalizzazione):**
 
@@ -113,4 +114,18 @@ $$x_{\min} = \max(0.0,\; t_{\text{now}} - W), \qquad x_{\max} = \max(W,\; t_{\te
 - **Frequenza effettiva:** calcolata sugli intervalli monotoni dei campioni realmente ricevuti in finestra scorrevole (mai assunta pari a `5,0 Hz` nominali); mostrata come `N/D` quando disconnesso.
 - **Discontinuità e wrap angolari:**
   - `break_direction_wraps()` inserisce `NaN` tra campioni adiacenti con $|\Delta\theta| > 180^\circ$ per evitare linee verticali artefatte sul grafico direzione.
-  - `downsample_peak_preserving()` preserva minimo e massimo locale per bucket quando la finestra supera `2.000` punti, mantenendo visibili le raffiche senza appesantire il rendering.
+  - `downsample_peak_preserving()` preserva separatamente gli estremi di velocità e direzione per bucket **solo** quando la finestra supera `3.600` punti; per tutte le finestre standard fino a `600 s @ 5 Hz` (`3.000` campioni) il grafico è reso in modo **completamente lossless** (`0,43 ms` medi).
+
+---
+
+## 5. Rifinitura Metrologica V1.5 (`Q1..Q4`, Vettore Vento e Analisi Offline)
+
+Moduli: `gui_python/core/models.py`, `gui_python/analysis/data_validation.py`, `gui_python/acquisition/acquisition_buffer.py`, `gui_python/analysis/scientific_analysis.py`, `tools/experimental_capture.py`.
+
+- **Separazione delle 4 dimensioni di qualità (`MetrologicalQuality`):** `Q1` Integrità digitale (`OK`, `CHECKSUM_ERROR`, `FORMAT_ERROR`, `NON_ASCII`, `TIMEOUT`), `Q2` Validità strumentale (`VALID`, `SENSOR_ERROR`, `OUT_OF_RANGE`), `Q3` Significatività fisica (`SIGNIFICANT`, `CALM_DIRECTION_UNDEFINED`), `Q4` Attendibilità metrologica (`UNVERIFIED_CALIBRATION`, `VERIFIED_CALIBRATION` — mai promossa automaticamente dal solo checksum).
+- **Riferimento direzionale onesto (R05):** default `DirectionReference.SENSOR_RELATIVE` (`UNVERIFIED_OFFSET` se `offset != 0`), senza dichiarare `TRUE_NORTH_VERIFIED` in assenza di allineamento fisico documentato.
+- **Separazione livelli dati (`D0/D1/D3`):** `AcquisitionBuffer.get_raw_snapshot()` preserva le indicazioni originali `D0` (inclusa la direzione grezza in `CALMA`, es. `266°` in `$WIMWV,266,R,000.0,M,A*3C`) e le direzioni trasformate `D1`, separandole dalle maschere `NaN` grafiche (`D3`).
+- **Analisi offline (`scientific_analysis.py`):**
+  - Statistica scalare, statistica circolare unitaria ($C, S, \bar{R}, \bar{\theta}_{\text{circ}}, s_{\text{circ}} = \sqrt{-2\ln\bar{R}}$) e statistica vettoriale meteorologica ($u_E = -v\sin\theta$, $u_N = -v\cos\theta$, $|\bar{\mathbf{u}}|$, $\theta_{\text{vec}} = \operatorname{atan2}(-\bar{u}_E, -\bar{u}_N)\bmod 360^\circ$).
+  - Autocorrelazione lag-1 $\hat{\rho}_1$ e numerosità effettiva $N_{\text{eff}} = N \frac{1-\hat{\rho}_1}{1+\hat{\rho}_1}$ per serie campionate a `5 Hz`.
+  - Primitive GUM/VIM: incertezza di tipo A ($u_A = s/\sqrt{N_{\text{eff}}}$), tipo B rettangolare ($u_B = a/\sqrt{3}$), risoluzione ($u_{\text{res}} = \Delta/\sqrt{12}$), propagazione quadratica $u_c$, incertezza estesa $U = k\,u_c$ e approssimazione lineare direzionale a basso vento $u(\theta) \approx \sigma/v$ (nel solo dominio lineare $v \gg \sigma$).

@@ -877,26 +877,28 @@ class WindCompassWidget(QFrame):
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
 
-        self.offset_label = QLabel("Offset Nord [°]:")
+        self.offset_label = QLabel("Offset [°]:")
         self.offset_spin = QDoubleSpinBox()
         self.offset_spin.setRange(0.0, 359.9)
         self.offset_spin.setSingleStep(1.0)
         self.offset_spin.setDecimals(1)
         self.offset_spin.setSuffix(" °")
         self.offset_spin.setToolTip(
-            "Offset software rispetto al Nord geografico verificato: (direzione_grezza + offset) % 360. "
-            "Coerente tra bussola, valore numerico e grafico direzione; non modifica il datum del sensore."
+            "Offset angolare software: (direzione_sensore + offset) mod 360°. "
+            "Coerente tra bussola, valore numerico e grafico; non modifica il registro CF del sensore. "
+            "Il riferimento geografico è verificato solo dopo allineamento fisico esplicito (R05)."
         )
-        self.offset_spin.valueChanged.connect(self.offset_changed.emit)
+        self.offset_spin.valueChanged.connect(self._on_offset_spin_changed)
         form.addRow(self.offset_label, self.offset_spin)
 
         self.ref_label = QLabel("Riferimento:")
-        self.ref_value_label = QLabel("Nord geografico verificato")
+        self.ref_value_label = QLabel("Relativo al sensore (non verificato)")
         self.ref_value_label.setStyleSheet(
             f"color: {COLORS['text_primary']}; font-weight: 600;"
         )
         self.ref_value_label.setToolTip(
-            "Riferimento fisso geografico: 0° = Nord, 90° = Est, 180° = Sud, 270° = Ovest."
+            "Riferimento predefinito relativo al datum del sensore FT702LT (non verificato geograficamente). "
+            "0° = datum sensore + offset software, senso orario, provenienza del vento."
         )
         form.addRow(self.ref_label, self.ref_value_label)
 
@@ -955,6 +957,13 @@ class WindCompassWidget(QFrame):
         )
         self._lock_readout_metrics()
         self.setMinimumWidth(tokens.compass_panel_min_width)
+
+    def _on_offset_spin_changed(self, value: float) -> None:
+        if abs(float(value) % 360.0) > 1e-6:
+            self._set_lbl(self.ref_value_label, "Relativo + offset (non verificato)")
+        else:
+            self._set_lbl(self.ref_value_label, "Relativo al sensore (non verificato)")
+        self.offset_changed.emit(value)
 
     def _on_damping_toggled(self, enabled: bool) -> None:
         """Toggle both visual filters (CircularDirectionFilter + graphical needle damping) cleanly."""
