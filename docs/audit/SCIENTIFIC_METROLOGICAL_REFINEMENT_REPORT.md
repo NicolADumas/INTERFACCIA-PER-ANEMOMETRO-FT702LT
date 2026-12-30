@@ -167,7 +167,40 @@ La verifica su `CircularDirectionFilter` (`test_v01_gum_uncertainty_autocorrelat
 
 ---
 
-## 17. Protocollo Sperimentale Eseguibile dall'Utente (`V03`: `E01–E07`)
+## 17. Risultati Sperimentali Reali (`E01–E03` su `COM4`) e Protocollo Completo (`E01–E07`)
+
+### 17.1 Evidenze Fisiche Reali Acquisite (`data_exp/`, `4.199` campioni @ `5,00 Hz` su `COM4`)
+
+Sono state eseguite **7 acquisizioni fisiche reali** con il trasduttore FT702LT collegato via DSD TECH USB-RS485 su `COM4` (`19200 8N1`, `120 s` ciascuna) mediante `tools/experimental_capture.py` e analizzate offline con `gui_python/analysis/scientific_analysis.py` ($u_B = 0{,}5/\sqrt{3} = 0{,}2887\text{ m/s}$ da manuale A4781 Issue 4 per $v \le 15\text{ m/s}$):
+
+| Prova (`data_exp/`) | Campioni / Calma / Errori | Velocità media ± $s$ [m/s] (min–max) | $r_1$ / $N_{\text{eff}}$ | $u_{A,\text{eff}}$ / $u_c$ / $U_{k=2}$ [m/s] | Direzione circolare $\bar{\theta}$ ($R$, $s_{\text{circ}}$) | Vento vettoriale ($|\bar{\mathbf{u}}|$, $\theta_{\text{vec}}$, costanza) |
+|---|---|---:|---:|---:|---|---|
+| **E01 R1** (`e01_still_air.csv`) | `600` / `516` (`86,0%`) / `0` | `0,032 ± 0,137` (`0,0–1,6`) | `0,183` / `414,5` | `0,007` / `0,289` / `0,58` | `5,8°` (`R=0,289`, `90,3°`) | `0,054 m/s`, `312,5°` (`0,235`) |
+| **E01 R2** (`e01_still_air_r2.csv`) | `600` / `584` (`97,3%`) / `0` | `0,003 ± 0,021` (`0,0–0,2`) | `0,709` / `102,4` | `0,002` / `0,289` / `0,58` | `91,6°` (`R=0,835`, `34,4°`) | `0,106 m/s`, `87,7°` (`0,847`) |
+| **E01 R3** (`e01_still_air_r3.csv`) | `600` / `577` (`96,2%`) / `0` | `0,004 ± 0,019` (`0,0–0,1`) | `0,548` / `175,3` | `0,001` / `0,289` / `0,58` | `80,0°` (`R=0,993`, `6,9°`) | `0,099 m/s`, `80,0°` (`0,993`) |
+| **E02 R1** (`e02_r1.csv`, vent. fisso) | `600` / `0` / `0` | **`1,94 ± 0,65`** (`0,3–4,0`) | `0,025` / `571,0` | `0,027` / `0,290` / `0,58` | **`1,0°`** (`R=0,942`, `19,9°`) | **`1,85 m/s`**, `1,5°` (`0,954`) |
+| **E02 R2** (`e02_r2.csv`, vent. fisso) | `600` / `0` / `0` | **`2,20 ± 0,74`** (`0,2–4,8`) | `0,110` / `480,7` | `0,034` / `0,291` / `0,58` | **`3,2°`** (`R=0,932`, `21,5°`) | **`2,08 m/s`**, `2,7°` (`0,945`) |
+| **E03 R1** (`e03_r1.csv`, rot. lenta) | `600` / `1` / `0` | `2,11 ± 0,69` (`0,0–4,8`) | `0,171` / `424,7` | `0,033` / `0,291` / `0,58` | `319,5°` (`R=0,766`, `41,8°`) | `1,60 m/s`, `319,7°` (`0,756`) |
+| **E03 R2** (`e03_r2.csv`, rot. var.) | `599` / `0` / `1` | `2,46 ± 0,90` (`0,1–6,4`) | `0,082` / `508,4` | `0,040` / `0,291` / `0,58` | `329,1°` (`R=0,792`, `39,1°`) | `1,99 m/s`, `331,0°` (`0,807`) |
+
+- **Grafici sperimentali reali (generati da `data_exp/`):**
+  - `E01` Aria ferma (3 ripetizioni): [`assets/exp_E01_still_air.png`](assets/exp_E01_still_air.png)
+  - `E02` Flusso costante da ventilatore fisso (R1 & R2): [`assets/exp_E02_steady_flow.png`](assets/exp_E02_steady_flow.png)
+  - `E03` Rotazione manuale lenta e variabile (R1 & R2): [`assets/exp_E03_manual_rotation.png`](assets/exp_E03_manual_rotation.png)
+- **Osservazioni fisiche principali:**
+  1. **Integrità del canale reale:** `4.199` campioni validi a `5,00 Hz` reali (`120,1 s` per prova), `0` errori in `6/7` acquisizioni (`1` singolo errore su `600` in `E03 R2`).
+  2. **Conferma soglia di calma `0,0 m/s`:** a sensore stabilizzato (`E01 R2/R3`), il `96,2–97,3%` dei campioni ricade esattamente a `0,0 m/s` (`P95 = 0,00 m/s`).
+  3. **Budget d'incertezza reale (`E02`):** $u_{A,\text{eff}} \approx 0{,}027\text{–}0{,}034\text{ m/s}$ è trascurabile rispetto al contributo di Tipo B strumentale ($u_B = 0{,}289\text{ m/s}$), che domina l'incertezza composta ($u_c \approx 0{,}290\text{ m/s}$, $U_{k=2} \approx 0{,}58\text{ m/s}$).
+  4. **Coerenza direzionale e filtro circolare (`E02` vs `E03`):** in flusso fisso (`E02`) la direzione media rimane entro `1–3°` dal datum con $R = 0{,}93\text{–}0{,}94$ e `CircularDirectionFilter` attenua i picchi turbolenti; in rotazione (`E03`) il filtro segue fedelmente il movimento reale anche attraverso `359°↔0°` senza rotazioni spurie.
+
+### 17.2 Filo Logico Ingegneristico (Perché di Ogni Fase)
+
+1. **Architettura CU-Only su `COM4`:** eliminare Arduino, QUERY e database riduce la superficie di errore e impedisce qualsiasi alterazione accidentale dei registri interni del trasduttore.
+2. **Audit forense e fix bussola (`S3–S7`, P1–P4, 60 FPS):** i grafici controllati in `assets/compass_forensic_*.png` vs `assets/compass_opt_*.png` documentano l'eliminazione del thrashing di layout e cache (`18 → 0` rebuild `QPixmap`), dello Zero-Work in calma e dello smorzamento circolare sul percorso minimo.
+3. **Rifinitura scientifica e metrologica V1.5 (`A4781 Issue 4, 2005`):** separare `Q1..Q4`, `D0/D1/D3`, riferimento `SENSOR_RELATIVE`, grafico lossless `3.000` pt e analisi GUM/VIM garantisce rigore accademico da esame di *Sensors and Transducers*.
+4. **Validazione sperimentale reale (`E01–E03` in `data_exp/`):** conferma sul banco reale `COM4` la bontà dell'acquisizione, della soglia di calma e del budget d'incertezza, mantenendo dichiarati con trasparenza i soli limiti non coperti (`E07` con riferimento campione tarato).
+
+### 17.3 Protocollo Sperimentale Completo (`V03`: `E01–E07`)
 
 > **Prerequisito comune:** chiudere la GUI prima di lanciare `tools/experimental_capture.py` su `COM4` (un solo processo può aprire la porta seriale). Attendere `≥ 30 s` di stabilizzazione termica/aerodinamica prima di ciascuna prova. Criteri di inclusione: `Q1 = OK`, `Q2 = VALID`; campioni `CALM` inclusi nelle statistiche di velocità (`Q3 = CALM_DIRECTION_INDETERMINATE`) ed esclusi dalle statistiche direzionali.
 
@@ -220,7 +253,7 @@ La verifica su `CircularDirectionFilter` (`test_v01_gum_uncertainty_autocorrelat
 | 18 | `PERFORMANCE PRESERVED` | **PASS** | Plot `3.000` pt `0,43 ms`, bussola `60 FPS`, Ring Buffer `O(1)`, Zero-Work intatto |
 | 19 | `DOCUMENTATION SYNCHRONIZED` | **PASS** | Report V1.5 + aggiornamento selettivo dei documenti interessati |
 | 20 | `GRAPHIFY SYNCHRONIZED` | **PASS** | `graphify update .` eseguito al termine senza cicli di importazione |
-| 21 | `PHYSICAL EXPERIMENTAL VALIDATION` | **PENDING** | Prove `E01–E06` su `COM4` reale da eseguire dall'utente |
+| 21 | `PHYSICAL EXPERIMENTAL VALIDATION` | **PARTIAL (E01–E03 DONE)** | `7` acquisizioni reali (`4.199` campioni @ `5,00 Hz` su `COM4`) analizzate e plottate in `assets/exp_E01..E03_*.png`; restano `E05` gradino controllato / power-cycle `CUD`/`CUE` |
 | 22 | `METROLOGICAL VALIDATION` | **PENDING** | Prova `E07` con strumento di riferimento tarato non ancora disponibile |
 | 23 | `USER VISUAL ACCEPTANCE` | **PENDING** | Accettazione visiva finale sul trasduttore reale a carico dell'utente |
 | 24 | `ARCHITECTURE & CODE FREEZE` | **PENDING** | Non eseguito (richiede autorizzazione esplicita dell'utente) |

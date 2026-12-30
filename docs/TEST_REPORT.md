@@ -14,8 +14,8 @@
 | Suite automatica Pytest completa | **158 / 158 PASS** | `0` failed, `0` skipped, `0` xfailed (exit `0`) su `21` file di test (inclusi `6` test V1.5: `Q1..Q4`, `D0/D1`, `scientific_analysis.py`, `experimental_capture.py`) |
 | Confronto Filtri R10 (A/B/C/D) & Grafico Lossless R11 (`SCIENTIFIC_METROLOGICAL_REFINEMENT_REPORT.md`) | **PASS (PROVISIONAL)** | Verifica analitica $R(t)=|2e^{-t/\tau}-1|$ con `max_abs_diff = 0,00000`; Config D riduce opposte `20↔200°` da `5.220°` (A) / `1.457°` (C) a `0,0°` preservando rotazione `360°` (`PROVISIONAL` in attesa di `E01–E06`); grafico unificato lossless `3.000` pt (`600 s @ 5 Hz`) in `0,43 ms` medi (`P95 = 0,40 ms`) |
 | Benchmark & Soak Test Software CU `10 min` (`600,01 s`) | **PASS** | `benchmarks/results/v14_monitoring_soak_600s.json`: CU Live `5 Hz` `0,83%` CPU tot; Soak `600 s` `0,92%` CPU tot, `3.000/3.000` campioni validi nel Ring Buffer, `0` errori, `0` drop, `3/3` thread |
-| Evidenza hardware preliminare CU (`COM4` reale) | **PRELIMINARY POSITIVE** | DSD TECH FTDI su `COM4`, `19200 8N1`: `987/987` validi, `0` errori checksum, `0` timeout, `0` persi (`$WIMWV,266,R,000.0,M,A*3C`) |
-| Prove fisiche residue (bussola vento `> 0 m/s` & power-cycle `CUD`/`CUE`) | **PENDING** | Richiede prova fisica bussola con vento reale `> 0 m/s` e verifica fisica `CUD`/`CUE` su power-cycle `24 V DC` reale |
+| Evidenza sperimentale reale (`COM4`, `data_exp/`) | **E01–E03 COMPLETED (`4.199` campioni)** | `7` acquisizioni reali `120 s @ 5,00 Hz` (aria ferma `96–97%` calma, ventilatore `1,94/2,20 m/s` `R=0,94`, rotazione `R=0,77–0,79`); grafici `docs/audit/assets/exp_E01..E03_*.png` |
+| Prove residue (power-cycle `CUD`/`CUE` & campione tarato `E07`) | **PENDING** | Richiede eventuale verifica fisica `CUD`/`CUE` su power-cycle `24 V DC` e riferimento campione tarato (`E07`) |
 
 ---
 
